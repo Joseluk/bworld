@@ -1,7 +1,18 @@
-/// Large multiplayer worlds: who needs to know what, and when.
+/// Spatial interest and changes for large multiplayer worlds.
 namespace bworld
 
 /// The version of this package.
 pub const VERSION: str = "0.0.0"
 
-test "nothing is released yet" { assert VERSION == "0.0.0" }
+/// An identity from one becs world. The owner of that world controls liveness.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Entity { priv index: u32, priv generation: u32 }
+
+/// Both parts come from the same live entity. Zero is reserved in either part.
+pub fn Entity.from_parts(index: u32, generation: u32) -> Option<Entity> {
+    if index == 0 || generation == 0 { return .None }
+    .Some(Entity { index, generation })
+}
+
+pub fn Entity.index(e: Entity) -> u32 { e.index }
+pub fn Entity.generation(e: Entity) -> u32 { e.generation }

@@ -1,0 +1,33 @@
+namespace bworld
+
+test "identity includes the generation and both parts are nonzero" {
+    assert Entity.from_parts(0, 1).is_none() && Entity.from_parts(1, 0).is_none()
+    let .Some(e) = Entity.from_parts(std.u32.MAX, 1) else { assert false; return }
+    assert e.index() == std.u32.MAX && e.generation() == 1
+    assert Entity.from_parts(e.index(), 2) != .Some(e)
+}
+
+test "cell edges belong to the cell on their positive side" {
+    let space = Space { zone: 2, instance: 5 }
+    assert Cell.at(space, Position {}, 0).is_none()
+    for x in -12i32..=12 {
+        let .Some(cell) = Cell.at(space, Position { x, y: -x }, 4) else { assert false; return }
+        assert cell.space == space
+        assert cell.x * 4 <= x && x < (cell.x + 1) * 4
+        assert cell.y * 4 <= -x && -x < (cell.y + 1) * 4
+    }
+    let p = Position { x: std.i32.MIN, y: std.i32.MAX }
+    assert Cell.at(space, p, 1) == .Some(Cell { space, x: p.x, y: p.y })
+    assert Cell.at(space, p, std.u32.MAX) == .Some(Cell { space, x: -1, y: 0 })
+}
+
+test "exact discs cover the full coordinate range" {
+    let p = Position { x: 3, y: -4 }
+    assert p.within(Position {}, 5) && !p.within(Position {}, 4)
+    assert p.within(p, 0) && !p.within(Position {}, 0)
+    let low = Position { x: std.i32.MIN, y: std.i32.MIN }
+    let high = Position { x: std.i32.MAX, y: std.i32.MAX }
+    assert !low.within(high, std.u32.MAX)
+    assert low.within(Position { x: high.x, y: low.y }, std.u32.MAX)
+    assert !low.within(Position { x: high.x, y: low.y + 1 }, std.u32.MAX)
+}

@@ -1,4 +1,4 @@
-/// `bworld`: large multiplayer worlds for games. It has just been started.
+/// `bworld` tracks spatial interest in large multiplayer worlds.
 Package {
     name: "bworld"
     version: "0.0.0"

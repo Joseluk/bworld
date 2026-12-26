@@ -1,0 +1,37 @@
+/// A horizontal plane for each instance of each zone. Choose one integer unit throughout a grid.
+namespace bworld
+
+/// Two instances can use the same coordinates without sharing cells.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Space { pub zone: u32 = 0, pub instance: u32 = 0 }
+
+@derive(Copy, Eq)
+pub struct Position { pub x: i32 = 0, pub y: i32 = 0 }
+
+/// The closed disc about `center`. Each square fits in 64 bits, though their sum may not.
+pub fn Position.within(p: Position, center: Position, radius: u32) -> bool {
+    let dx = (p.x.to_i64() - center.x.to_i64()).abs().to_u64()
+    let dy = (p.y.to_i64() - center.y.to_i64()).abs().to_u64()
+    let r = radius.to_u64()
+    dx <= r && dy * dy <= r * r - dx * dx
+}
+
+/// Coordinates count cells from the origin. A cell includes its lower edges.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Cell { pub space: Space, pub x: i32, pub y: i32 }
+
+/// Zero width has no cells.
+pub fn Cell.at(space: Space, position: Position, width: u32) -> Option<Cell> {
+    if width == 0 { return .None }
+    .Some(cell_at(space, position, width))
+}
+
+priv fn cell_at(space: Space, position: Position, width: u32) -> Cell {
+    Cell { space, x: axis(position.x, width), y: axis(position.y, width) }
+}
+
+// Integer division rounds toward zero. Shift negative positions by one before dividing.
+priv fn axis(n: i32, width: u32) -> i32 {
+    if n < 0 { ((n.to_i64() + 1) / width.to_i64() - 1).to_i32() }
+    else { (n.to_u32() / width).to_i32() }
+}
