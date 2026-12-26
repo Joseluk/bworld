@@ -1,0 +1,72 @@
+/// Shared cell residency. The host applies each batch in order.
+namespace bworld
+
+/// Free space before loading. Within each group, use Cell order.
+@derive(Copy, Eq, Ord)
+pub enum StreamAction { Unload(Cell), Load(Cell) }
+
+pub struct Stream {
+    priv resident: Set<Cell>
+    priv batch: Vec<StreamAction>
+}
+
+pub fn Stream.new() -> Stream {
+    Stream { resident: Set.new(), batch: [] }
+}
+
+pub fn Stream.loaded(s: Stream, cell: Cell) -> bool { s.resident.contains(cell) }
+
+/// Replace the batch, leaving residency untouched. Invalid limits leave an empty batch.
+pub fn Stream.plan(mut s: Stream, centers: [Cell], load: u32, keep: u32, budget: u32) -> bool {
+    s.batch.clear()
+    if load > keep || keep > 127 { return false }
+    let side = 2 * keep.to_u64() + 1
+    if centers.len() > 65_536 / (side * side) { return false }
+    if budget == 0 { return true }
+
+    let target: Set<Cell> = Set.new()
+    for center in centers {
+        include_square(mut target, s.resident, center, load.to_i64(), keep.to_i64())
+    }
+    for cell in s.resident.items_view() {
+        if !target.contains(cell) { s.batch.push(.Unload(cell)) }
+    }
+    for cell in target.items_view() {
+        if !s.resident.contains(cell) { s.batch.push(.Load(cell)) }
+    }
+    s.batch.sort()
+    s.batch.truncate(budget.to_u64())
+    true
+}
+
+// Walk offsets in wide integers so a square can safely straddle either coordinate limit.
+priv fn include_square(mut target: Set<Cell>, resident: Set<Cell>, center: Cell, load: i64, keep: i64) {
+    for dx in -keep..=keep {
+        let x = center.x.to_i64() + dx
+        if x < std.i32.MIN.to_i64() || x > std.i32.MAX.to_i64() { continue }
+        for dy in -keep..=keep {
+            let y = center.y.to_i64() + dy
+            if y < std.i32.MIN.to_i64() || y > std.i32.MAX.to_i64() { continue }
+            let cell = Cell { space: center.space, x: x.to_i32(), y: y.to_i32() }
+            if (dx.abs() <= load && dy.abs() <= load) || resident.contains(cell) {
+                let _ = target.insert(cell)
+            }
+        }
+    }
+}
+
+/// A borrowed list of the current proposals, in application order.
+pub fn Stream.actions(s: Stream) -> [StreamAction] { s.batch.view_of() }
+
+/// Record the successful prefix and discard the rest. An oversized count changes nothing.
+pub fn Stream.commit(mut s: Stream, applied: u64) -> bool {
+    if applied > s.batch.len() { return false }
+    for i in 0..applied {
+        match s.batch[i] {
+            .Unload(cell) => { let _ = s.resident.remove(cell) }
+            .Load(cell) => { let _ = s.resident.insert(cell) }
+        }
+    }
+    s.batch.clear()
+    true
+}

@@ -1,0 +1,125 @@
+namespace bworld
+
+priv fn stream_cell(x: i32, y: i32) -> Cell { Cell { space: Space {}, x, y } }
+
+test "overlapping squares share cells regardless of observer order or duplicates" {
+    let a = stream_cell(0, 0)
+    let b = stream_cell(1, 0)
+    let s = Stream.new()
+    assert s.plan([b, a, b], 1, 1, 20)
+    assert s.actions().len() == 12
+    for x in -1i32..=2 {
+        for y in -1i32..=1 {
+            let i = ((x + 1) * 3 + y + 1).to_u64()
+            assert s.actions()[i] == .Load(stream_cell(x, y))
+        }
+    }
+    let other = Stream.new()
+    assert other.plan([a, b], 1, 1, 20)
+    assert s.actions().eq(other.actions())
+    assert s.commit(12)
+    assert s.plan([b], 1, 1, 20)
+    assert s.actions().len() == 3
+    for i in 0..3 {
+        assert s.actions()[i] == .Unload(stream_cell(-1, i.to_i32() - 1))
+    }
+}
+
+test "the keep band retains a loaded corner but never requests a cold one" {
+    let a = stream_cell(0, 0)
+    let b = stream_cell(1, 1)
+    let s = Stream.new()
+    assert s.plan([a], 0, 1, 8)
+    assert s.actions().len() == 1 && s.actions()[0] == .Load(a)
+    assert s.commit(1)
+    assert s.plan([b], 0, 1, 8)
+    assert s.actions().len() == 1 && s.actions()[0] == .Load(b)
+    assert s.commit(1)
+    assert s.plan([a], 0, 1, 8) && s.actions().is_empty()
+    assert s.plan([a], 0, 0, 8)
+    assert s.actions().len() == 1 && s.actions()[0] == .Unload(b)
+}
+
+test "a small budget drains old instances before loading new ones" {
+    let a = stream_cell(4, 5)
+    let b = Cell { space: Space { instance: 1 }, x: 4, y: 5 }
+    let c = Cell { space: Space { zone: 1 }, x: 4, y: 5 }
+    let s = Stream.new()
+    assert s.plan([a], 0, 0, 1) && s.commit(1)
+    assert s.plan([c, b], 0, 1, 0) && s.actions().is_empty()
+    assert s.loaded(a)
+    assert s.plan([c, b], 0, 1, 2)
+    assert s.actions().len() == 2
+    assert s.actions()[0] == .Unload(a) && s.actions()[1] == .Load(b)
+    assert s.commit(2)
+    assert !s.loaded(a) && s.loaded(b) && !s.loaded(c)
+    assert s.plan([b, c], 0, 1, 2)
+    assert s.actions().len() == 1 && s.actions()[0] == .Load(c)
+    assert s.commit(1)
+    assert s.plan([b, c], 0, 1, 2) && s.actions().is_empty()
+    assert s.plan([], 0, 1, 1) && s.actions()[0] == .Unload(b)
+    assert s.commit(1)
+    assert s.plan([], 0, 1, 1) && s.actions()[0] == .Unload(c)
+    assert s.commit(1)
+    assert s.plan([], 0, 1, 1) && s.actions().is_empty()
+}
+
+test "failed actions retry from confirmed residency and stale proposals disappear" {
+    let a = stream_cell(-1, 0)
+    let b = stream_cell(0, 0)
+    let s = Stream.new()
+    assert s.plan([a, b], 0, 0, 2)
+    assert !s.loaded(a) && !s.loaded(b)
+    assert !s.commit(std.u64.MAX) && s.actions().len() == 2
+    assert s.commit(1) && s.actions().is_empty()
+    assert s.loaded(a) && !s.loaded(b) && !s.commit(1)
+    assert s.plan([a, b], 0, 0, 2)
+    assert s.actions().len() == 1 && s.actions()[0] == .Load(b)
+    assert s.plan([a], 0, 0, 2) && s.actions().is_empty()
+    assert s.plan([b], 0, 0, 2) && s.actions()[0] == .Unload(a)
+    assert s.commit(0) && s.loaded(a)
+    assert s.plan([b], 0, 0, 2) && s.actions()[0] == .Unload(a)
+    assert s.commit(1) && !s.loaded(a)
+    assert s.plan([b], 0, 0, 2) && s.actions()[0] == .Load(b)
+    assert s.commit(1) && s.loaded(b)
+}
+
+test "squares clip at opposite corners of the cell plane" {
+    let lo = std.i32.MIN
+    let hi = std.i32.MAX
+    let s = Stream.new()
+    assert s.plan([stream_cell(lo, hi), stream_cell(hi, lo)], 1, 1, std.u32.MAX)
+    assert s.actions().len() == 8 && s.commit(8)
+    for i in 0i32..2 {
+        for j in 0i32..2 {
+            assert s.loaded(stream_cell(lo + i, hi - j))
+            assert s.loaded(stream_cell(hi - i, lo + j))
+        }
+    }
+    assert !s.loaded(stream_cell(lo, lo)) && !s.loaded(stream_cell(hi, hi))
+}
+
+test "invalid limits clear proposals without evicting cells" {
+    let a = stream_cell(0, 0)
+    let s = Stream.new()
+    assert s.plan([a], 0, 127, 1) && s.commit(1)
+    assert s.plan([], 0, 0, 1) && s.actions().len() == 1
+    assert !s.plan([a], 1, 0, 1) && s.actions().is_empty()
+    assert !s.plan([a], 0, 128, 1)
+    assert !s.plan([a], std.u32.MAX, std.u32.MAX, 1)
+    assert !s.plan([a, a], 0, 127, 1)
+    assert s.plan([a], 0, 0, 1) && s.actions().is_empty() && s.loaded(a)
+}
+
+test "a full target fits and one extra visit fails even with a small budget" {
+    let centers: Vec<Cell> = []
+    for x in 0i32..65_536 { centers.push(stream_cell(x, 0)) }
+    let s = Stream.new()
+    assert s.plan(centers, 0, 0, std.u32.MAX)
+    assert s.actions().len() == 65_536 && s.commit(65_536)
+    centers.push(stream_cell(0, 0))
+    assert !s.plan(centers, 0, 0, 1)
+    assert s.plan([], 0, 0, std.u32.MAX)
+    assert s.actions().len() == 65_536
+    assert s.actions()[65_535] == .Unload(stream_cell(65_535, 0))
+}
