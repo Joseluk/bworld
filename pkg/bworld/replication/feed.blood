@@ -1,0 +1,156 @@
+/// One server-side baseline per recipient. Only a successful commit advances it.
+namespace bworld
+
+/// The budget counts changes, independent of how the application encodes them.
+@derive(Copy)
+pub struct Replication {
+    pub tick: u64
+    pub budget: u32 = std.u32.MAX
+    pub lod: Lod = Lod.uniform()
+    pub selected: Option<Entity> = .None
+}
+
+// With one slot left, alternate between a changing target and the ordinary rotation.
+@derive(Copy)
+priv struct Rotation { after: u32 = 0, target_last: bool = false }
+
+@derive(Copy)
+priv struct Sent { value: Snapshot, tick: u64 }
+
+pub struct Feed {
+    priv confirmed: Map<u32, Sent>
+    priv sequence: u64
+    priv tick: u64
+    priv batch: Vec<Change>
+    priv rotation: Rotation
+    priv next: Rotation
+}
+
+pub fn Feed.new() -> Feed {
+    Feed { confirmed: Map.new(), sequence: 0, tick: 0, batch: [], rotation: Rotation {}, next: Rotation {} }
+}
+
+/// Borrow the current proposal until the next plan, discard or commit.
+pub fn Feed.changes(feed: Feed) -> [Change] { feed.batch.view_of() }
+
+/// The last sequence committed to the ordered stream. A fresh feed starts at zero.
+pub fn Feed.sequence(feed: Feed) -> u64 { feed.sequence }
+
+priv fn delta(confirmed: Map<u32, Sent>, v: Visible, area: Area, options: Replication) -> Option<Change> {
+    let entity = v.entity
+    let detail = detail_for(options.lod, v, area, options.selected)
+    if confirmed.get_view(entity.index()) is .Some(sent) {
+        let before = sent.value
+        if before.entity == entity && before.space == v.state.space {
+            // Missing a slot to backpressure must not pin this entity to an unlucky phase forever.
+            let overdue = options.tick.saturating_sub(sent.tick) >= options.lod.period(detail).to_u64()
+            if detail == before.detail && !overdue && !options.lod.due(entity, detail, options.tick) { return .None }
+            let patch = Patch {}
+            if before.position != v.state.position { patch.position = .Some(v.state.position) }
+            if before.revision != v.state.revision { patch.revision = .Some(v.state.revision) }
+            if before.detail != detail { patch.detail = .Some(detail) }
+            if patch == (Patch {}) { return .None }
+            return .Some(.Update { entity, patch })
+        }
+    }
+    .Some(.Enter(Snapshot { entity, space: v.state.space, position: v.state.position, revision: v.state.revision, detail }))
+}
+
+priv fn target_change(confirmed: Map<u32, Sent>, o: Observer, options: Replication) -> Option<Change> {
+    let entity = options.selected?
+    let v = o.find(entity)?
+    if !is_selected(v, o.area, options.selected) { return .None }
+    delta(confirmed, v, o.area, options)
+}
+
+priv fn first_after(visible: [Visible], after: u32) -> u64 {
+    let low = 0u64
+    let high = visible.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if visible[middle].entity.index() <= after { low = middle + 1 }
+        else { high = middle }
+    }
+    low
+}
+
+priv fn propose(mut feed: Feed, o: Observer, options: Replication) {
+    let limit = options.budget.to_u64()
+    // An exit must precede reuse of an index or entry to a new space, even with a small budget.
+    for sent in feed.confirmed.values_view() {
+        let row = sent.value
+        if o.find(row.entity) is .Some(v) {
+            if row.space == v.state.space { continue }
+        }
+        feed.batch.push(.Exit(row.entity))
+    }
+    feed.batch.sort_unstable_by { a, b => a.entity().cmp(b.entity()) }
+    if feed.batch.len() >= limit {
+        feed.batch.truncate(limit)
+        return
+    }
+
+    let target = target_change(feed.confirmed, o, options)
+    let target_first = limit - feed.batch.len() > 1 || !feed.rotation.target_last
+    if target_first && target is .Some(change) {
+        feed.batch.push(change)
+        feed.next.target_last = true
+    }
+
+    let visible = o.visible()
+    let start = first_after(visible, feed.rotation.after)
+    for i in 0..visible.len() {
+        if feed.batch.len() == limit { break }
+        let v = visible[(start + i) % visible.len()]
+        if target.is_some() && options.selected == .Some(v.entity) { continue }
+        if delta(feed.confirmed, v, o.area, options) is .Some(change) {
+            feed.batch.push(change)
+            feed.next.after = v.entity.index()
+            feed.next.target_last = false
+        }
+    }
+    if !target_first && feed.batch.len() < limit && target is .Some(change) {
+        feed.batch.push(change)
+        feed.next.target_last = true
+    }
+}
+
+/// Propose a whole batch against the last committed projection. An empty plan has no sequence.
+/// Planning again replaces an uncommitted proposal and coalesces changes since the last commit.
+pub fn Feed.plan(mut feed: Feed, observer: Observer, options: Replication) -> Option<u64> {
+    feed.batch.clear()
+    feed.next = feed.rotation
+    feed.tick = options.tick
+    if options.budget == 0 || feed.sequence() == std.u64.MAX { return .None }
+    propose(mut feed, observer, options)
+    if feed.batch.is_empty() { return .None }
+    .Some(feed.sequence() + 1)
+}
+
+/// Discard an unaccepted proposal without changing the baseline.
+pub fn Feed.discard(mut feed: Feed) { feed.batch.clear() }
+
+/// Commit only after the ordered stream has accepted the whole batch.
+pub fn Feed.commit(mut feed: Feed) -> bool {
+    if feed.batch.is_empty() { return false }
+    let tick = feed.tick
+    for change in feed.batch {
+        let index = change.entity().index()
+        match change {
+            .Exit(_) => { let _ = feed.confirmed.remove(index) }
+            .Enter(value) => feed.confirmed.insert(index, Sent { value, tick })
+            .Update { patch, .. } => {
+                // Only delta() can propose an update, and the baseline is immutable between plans.
+                let .Some(i) = feed.confirmed.index_of_opt(index) else { assert false; return false }
+                feed.confirmed.with_value_mut(i) { sent =>
+                    sent.value = patched(sent.value, patch)
+                    sent.tick = tick
+                }
+            }
+        }
+    }
+    feed.sequence += 1
+    feed.rotation = feed.next
+    feed.batch.clear()
+    true
+}

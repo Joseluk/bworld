@@ -1,0 +1,179 @@
+namespace bworld
+
+priv fn deliver(mut feed: Feed, mut replica: Replica) {
+    let next = feed.sequence() + 1
+    assert replica.apply(next, feed.changes()) == .Applied
+    assert feed.commit() && feed.sequence() == replica.sequence()
+    assert feed.changes().is_empty()
+}
+
+test "updates contain only changed fields and silent samples consume no sequence" {
+    let .Some(grid) = Grid.new(16) else { assert false; return }
+    let observer = Observer.new()
+    let feed = Feed.new()
+    let replica = Replica.new()
+    let e = test_entity(1)
+    let area = Area { center: Position {}, radius: 12 }
+    let options = Replication { tick: 0 }
+    assert grid.insert(e, test_state(0, 0))
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, options) == .Some(1)
+    assert feed.changes().eq([Change.Enter(initial(e))])
+    deliver(mut feed, mut replica)
+    assert feed.plan(observer, options).is_none() && !feed.commit() && feed.sequence() == 1
+    let state = State { position: Position { x: 2 }, layers: 4 }
+    assert grid.update(e, state).is_some()
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, options) == .Some(2)
+    assert feed.changes().eq([Change.Update { entity: e, patch: Patch { position: .Some(state.position) } }])
+    deliver(mut feed, mut replica)
+    assert grid.update(e, State { layers: 2, ..state }).is_some()
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, options).is_none()
+    assert grid.update(e, State { revision: 1, ..state }).is_some()
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, options) == .Some(3)
+    assert feed.changes().eq([Change.Update { entity: e, patch: Patch { revision: .Some(1) } }])
+    deliver(mut feed, mut replica)
+    assert replica.find(e) == .Some(Snapshot { position: state.position, revision: 1, ..initial(e) })
+}
+
+test "backpressure coalesces from the accepted state and cancels unsent spawns" {
+    let .Some(grid) = Grid.new(8) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let replica = Replica.new()
+    let area = Area { center: Position {}, radius: 10 }
+    let e = test_entity(1)
+    let options = Replication { tick: 0 }
+    assert grid.insert(e, test_state(0, 0))
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, options).is_some()
+    feed.discard()
+    assert !feed.commit() && feed.sequence() == 0
+    assert grid.remove(e).is_some()
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, options).is_none()
+    assert grid.insert(e, test_state(0, 0))
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, options) == .Some(1)
+    deliver(mut feed, mut replica)
+    for x in 1..=4i32 {
+        assert grid.update(e, test_state(x, 0)).is_some()
+        let _ = o.sample(grid, area)
+        assert feed.plan(o, options) == .Some(2)
+    }
+    assert feed.changes().len() == 1
+    deliver(mut feed, mut replica)
+    assert replica.find(e) == .Some(Snapshot { position: Position { x: 4 }, ..initial(e) })
+    assert grid.remove(e).is_some()
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { budget: 0, ..options }).is_none()
+    assert feed.plan(o, options) == .Some(3)
+    assert feed.changes().eq([Change.Exit(e)])
+    deliver(mut feed, mut replica)
+    assert replica.len() == 0
+}
+
+test "transfers and recycling send exits before entries even across batches" {
+    let .Some(grid) = Grid.new(8) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let replica = Replica.new()
+    let e = test_entity(1)
+    let .Some(fresh) = Entity.from_parts(1, 2) else { assert false; return }
+    let area = Area { center: Position {}, radius: 5 }
+    let options = Replication { tick: 0, budget: 1 }
+    assert grid.insert(e, test_state(0, 0))
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, options).is_some()
+    deliver(mut feed, mut replica)
+    let other = Space { instance: 5 }
+    let state = State { space: other, position: Position {} }
+    assert grid.update(e, state).is_some()
+    let _ = o.sample(grid, Area { space: other, ..area })
+    assert feed.plan(o, options) == .Some(2) && feed.changes().eq([Change.Exit(e)])
+    deliver(mut feed, mut replica)
+    assert replica.len() == 0
+    assert feed.plan(o, options) == .Some(3)
+    deliver(mut feed, mut replica)
+    assert replica.find(e) == .Some(Snapshot { space: other, ..initial(e) })
+    assert grid.remove(e).is_some() && grid.insert(fresh, test_state(0, 0))
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { tick: 1 }) == .Some(4)
+    assert feed.changes().eq([Change.Exit(e), Change.Enter(initial(fresh))])
+    deliver(mut feed, mut replica)
+    assert replica.find(e).is_none() && replica.find(fresh).is_some()
+}
+
+test "distance defers ordinary updates while promotion and exits are immediate" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let .Some(lod) = Lod.new(1, 4, 2, 8) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let r = Replica.new()
+    let e = test_entity(1)
+    let area = Area { center: Position {}, radius: 10 }
+    assert grid.insert(e, test_state(10, 0))
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { tick: 0, lod }).is_some()
+    deliver(mut feed, mut r)
+    assert grid.update(e, test_state(9, 0)).is_some()
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { tick: 2, lod }).is_none()
+    assert feed.plan(o, Replication { tick: 9, lod }).is_some()
+    deliver(mut feed, mut r)
+    assert feed.plan(o, Replication { tick: 10, lod, selected: .Some(e) }).is_some()
+    assert feed.changes().eq([Change.Update { entity: e, patch: Patch { detail: .Some(.Full) } }])
+    deliver(mut feed, mut r)
+    assert grid.remove(e).is_some()
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { tick: 11, lod }).is_some()
+    assert feed.changes().eq([Change.Exit(e)])
+    deliver(mut feed, mut r)
+}
+
+test "a continuously changing target shares a one-change budget with every other member" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let r = Replica.new()
+    let selected = test_entity(5)
+    let area = Area { center: Position {}, radius: 10 }
+    for i in 1..=5u32 { assert grid.insert(test_entity(i), test_state(0, 0)) }
+    for tick in 0..8u64 {
+        for i in 1..=5u32 {
+            assert grid.update(test_entity(i), State { position: Position {}, revision: tick }).is_some()
+        }
+        let _ = o.sample(grid, area)
+        let options = Replication { tick, selected: .Some(selected), budget: 1 }
+        assert feed.plan(o, options).is_some() && feed.changes().len() == 1
+        let expected = if tick % 2 == 0 { selected } else { test_entity((tick / 2 + 1).to_u32()) }
+        assert feed.changes()[0].entity() == expected
+        deliver(mut feed, mut r)
+    }
+    assert r.len() == 5
+}
+
+test "a distant change survives a missed phase and an unsent batch" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let .Some(lod) = Lod.new(1, 4, 2, 4) else { assert false; return }
+    let observer = Observer.new()
+    let feed = Feed.new()
+    let r = Replica.new()
+    let e = test_entity(1)
+    let area = Area { center: Position {}, radius: 10 }
+    assert grid.insert(e, test_state(9, 0))
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, Replication { tick: 0, lod }).is_some()
+    deliver(mut feed, mut r)
+    assert grid.update(e, test_state(8, 0)).is_some()
+    let _ = observer.sample(grid, area)
+    assert feed.plan(observer, Replication { tick: 1, lod }).is_some()
+    feed.discard()
+    assert feed.plan(observer, Replication { tick: 2, lod }).is_none()
+    assert feed.plan(observer, Replication { tick: 4, lod }).is_some()
+    deliver(mut feed, mut r)
+    let .Some(row) = r.find(e) else { assert false; return }
+    assert row.position.x == 8
+}
