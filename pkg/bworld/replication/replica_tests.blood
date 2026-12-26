@@ -1,0 +1,47 @@
+namespace bworld
+
+priv fn initial(entity: Entity) -> Snapshot {
+    Snapshot { entity, space: Space {}, position: Position {}, revision: 0, detail: .Full }
+}
+
+test "a receiver ignores old batches, refuses gaps and resumes in sequence" {
+    let r = Replica.new()
+    let e = test_entity(1)
+    let change = Change.Enter(initial(e))
+    assert r.apply(0, [change]) == .Invalid && r.apply(1, []) == .Invalid
+    assert r.apply(2, [change]) == .Gap && r.len() == 0
+    assert r.apply(1, [change]) == .Applied && r.find(e) == .Some(initial(e))
+    assert r.apply(1, [.Exit(e)]) == .Stale && r.find(e).is_some()
+    assert r.apply(3, [.Exit(e)]) == .Gap && r.sequence() == 1
+    assert r.apply(2, [.Exit(e)]) == .Applied && r.len() == 0
+    assert r.apply(1, [change]) == .Stale && r.find(e).is_none()
+}
+
+test "a malformed batch cannot partially mutate the receiver or advance its sequence" {
+    let r = Replica.new()
+    let e = test_entity(1)
+    let f = test_entity(2)
+    let update = Change.Update { entity: e, patch: Patch { revision: .Some(8) } }
+    assert r.apply(1, [update]) == .Invalid
+    assert r.apply(1, [.Enter(initial(e))]) == .Applied
+    assert r.apply(2, [update, .Exit(f)]) == .Invalid
+    assert r.apply(2, [.Enter(initial(f)), .Enter(initial(f))]) == .Invalid
+    assert r.apply(2, [.Exit(e), update]) == .Invalid
+    assert r.apply(2, [.Update { entity: e, patch: Patch {} }]) == .Invalid
+    assert r.len() == 1 && r.find(e) == .Some(initial(e)) && r.sequence() == 1
+    assert r.apply(2, [update]) == .Applied
+    assert r.find(e) == .Some(Snapshot { revision: 8, ..initial(e) })
+}
+
+test "a batch may replace a generation only after its exit" {
+    let r = Replica.new()
+    let old = test_entity(2)
+    let .Some(fresh) = Entity.from_parts(2, 2) else { assert false; return }
+    assert r.apply(1, [.Enter(initial(old))]) == .Applied
+    assert r.apply(2, [.Enter(initial(fresh))]) == .Invalid
+    assert r.apply(2, [.Exit(fresh)]) == .Invalid
+    assert r.apply(2, [.Exit(old), .Enter(initial(fresh))]) == .Applied
+    assert r.len() == 1 && r.find(fresh).is_some() && r.find(old).is_none()
+    assert r.apply(3, [.Update { entity: old, patch: Patch { revision: .Some(7) } }]) == .Invalid
+    assert r.find(fresh) == .Some(initial(fresh))
+}

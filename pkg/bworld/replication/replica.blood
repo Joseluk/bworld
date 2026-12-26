@@ -1,0 +1,104 @@
+/// A recipient's in-memory view. The host provides an ordered stream of whole batches.
+namespace bworld
+
+/// The fields shared with the recipient. Visibility masks stay on the server.
+@derive(Copy, Eq)
+pub struct Snapshot {
+    pub entity: Entity
+    pub space: Space
+    pub position: Position
+    pub revision: u64
+    pub detail: Detail
+}
+
+/// Omitted fields keep their last values.
+@derive(Copy, Eq)
+pub struct Patch {
+    pub position: Option<Position> = .None
+    pub revision: Option<u64> = .None
+    pub detail: Option<Detail> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Change { Exit(Entity), Enter(Snapshot), Update { entity: Entity, patch: Patch } }
+
+pub fn Change.entity(change: Change) -> Entity {
+    match change {
+        .Exit(e) => e
+        .Enter(s) => s.entity
+        .Update { entity, .. } => entity
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Apply { Applied, Stale, Gap, Invalid }
+
+/// A mirror of replicated projections. Sequence numbers start at one per stream.
+pub struct Replica {
+    priv sequence: u64
+    priv rows: Map<u32, Snapshot>
+    priv staged: Map<u32, Option<Snapshot>>
+}
+
+pub fn Replica.new() -> Replica { Replica { sequence: 0, rows: Map.new(), staged: Map.new() } }
+
+pub fn Replica.sequence(r: Replica) -> u64 { r.sequence }
+pub fn Replica.len(r: Replica) -> u64 { r.rows.len() }
+
+pub fn Replica.find(r: Replica, entity: Entity) -> Option<Snapshot> {
+    let row = r.rows.get_cloned(entity.index())?
+    if row.entity != entity { return .None }
+    .Some(row)
+}
+
+priv fn patched(s: Snapshot, patch: Patch) -> Snapshot {
+    Snapshot {
+        position: patch.position ?? s.position
+        revision: patch.revision ?? s.revision
+        detail: patch.detail ?? s.detail
+        ..s
+    }
+}
+
+// Staging by index also catches attempts to replace a generation without retiring its predecessor.
+priv fn stage(mut r: Replica, change: Change) -> bool {
+    let index = change.entity().index()
+    let current = r.staged.get_cloned(index) ?? r.rows.get_cloned(index)
+    match change {
+        .Exit(e) => {
+            let .Some(s) = current else { return false }
+            if s.entity != e { return false }
+            r.staged.insert(index, .None)
+        }
+        .Enter(row) => {
+            if current.is_some() { return false }
+            r.staged.insert(index, .Some(row))
+        }
+        .Update { entity, patch } => {
+            let .Some(s) = current else { return false }
+            if s.entity != entity || patch == (Patch {}) { return false }
+            r.staged.insert(index, .Some(patched(s, patch)))
+        }
+    }
+    true
+}
+
+/// Accept a whole batch or leave the previous sequence and projections intact.
+pub fn Replica.apply(mut r: Replica, sequence: u64, changes: [Change]) -> Apply {
+    if sequence == 0 || changes.is_empty() { return .Invalid }
+    if sequence <= r.sequence { return .Stale }
+    if sequence != r.sequence + 1 { return .Gap }
+    r.staged.clear()
+    for change in changes {
+        if !stage(mut r, change) { return .Invalid }
+    }
+    for i in 0..r.staged.len() {
+        let index = r.staged.keys_view()[i]
+        match r.staged.values_view()[i] {
+            .Some(row) => r.rows.insert(index, row)
+            .None => { let _ = r.rows.remove(index) }
+        }
+    }
+    r.sequence = sequence
+    .Applied
+}
