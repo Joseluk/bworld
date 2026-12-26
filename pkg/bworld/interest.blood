@@ -34,18 +34,27 @@ pub struct Crossing { pub entity: Entity, pub from: Cell, pub to: Cell }
 @derive(Copy, Eq)
 pub struct Search { pub probes: u64, pub candidates: u64, pub full_scan: bool }
 
+@derive(Copy)
+priv struct Member { entity: Entity, cell: Cell }
+
 /// One persistent history per observer. Returned slices last until the next sample.
 pub struct Observer {
     priv area: Area
     priv current: Vec<Visible>
-    priv scratch: Vec<Visible>
+    priv previous: Vec<Member>
+    priv slots: Vec<u64>
+    priv work: Vec<u64>
     priv entered: Vec<Entity>
     priv exited: Vec<Entity>
     priv crossed: Vec<Crossing>
 }
 
 pub fn Observer.new() -> Observer {
-    Observer { area: Area { center: Position {}, radius: 0 }, current: [], scratch: [], entered: [], exited: [], crossed: [] }
+    Observer {
+        area: Area { center: Position {}, radius: 0 }
+        current: [], previous: [], slots: [], work: []
+        entered: [], exited: [], crossed: []
+    }
 }
 
 pub fn Observer.visible(o: Observer) -> [Visible] { o.current.view_of() }
@@ -65,7 +74,8 @@ priv fn offset(center: Position, delta: i64) -> Position {
     Position { x: x.to_i32(), y: y.to_i32() }
 }
 
-priv fn gather(grid: Grid, area: Area, mut out: Vec<Visible>) -> Search {
+priv fn gather(grid: Grid, area: Area, mut out: Vec<u64>) -> Search {
+    if area.layers == 0 { return Search { probes: 0, candidates: 0, full_scan: false } }
     let radius = area.radius.saturating_add(area.margin)
     let low = grid.cell(area.space, offset(area.center, -radius.to_i64()))
     let high = grid.cell(area.space, offset(area.center, radius.to_i64()))
@@ -73,9 +83,10 @@ priv fn gather(grid: Grid, area: Area, mut out: Vec<Visible>) -> Search {
     let height = (high.y.to_i64() - low.y.to_i64() + 1).to_u64()
     // The full plane has 2^64 unit cells. Compare before multiplying.
     if width > grid.len() / height {
-        for row in grid.rows {
+        for i in 0..grid.rows.len() {
+            let row = grid.rows[i]
             if matches(area, row.entity, row.state, radius) {
-                out.push(Visible { entity: row.entity, state: row.state, cell: cell_of(grid, row.state) })
+                out.push(slot_key(row.entity, i))
             }
         }
         return Search { probes: 0, candidates: grid.len(), full_scan: true }
@@ -88,7 +99,7 @@ priv fn gather(grid: Grid, area: Area, mut out: Vec<Visible>) -> Search {
             while slot != 0 {
                 let row = grid.rows[slot - 1]
                 if matches(area, row.entity, row.state, radius) {
-                    out.push(Visible { entity: row.entity, state: row.state, cell })
+                    out.push(slot_key(row.entity, slot - 1))
                 }
                 candidates += 1
                 slot = row.next
@@ -105,40 +116,41 @@ pub fn Observer.sample(mut o: Observer, grid: Grid, area: Area) -> Search {
     o.entered.clear()
     o.exited.clear()
     o.crossed.clear()
-    o.scratch.clear()
-    let search = gather(grid, area, mut o.scratch)
-    o.scratch.sort_unstable_by { a, b => a.entity.cmp(b.entity) }
+    o.slots.clear()
+    let search = gather(grid, area, mut o.slots)
+    sort_slots(mut o.slots, mut o.work)
+    o.previous.clear()
+    for v in o.current { o.previous.push(Member { entity: v.entity, cell: v.cell }) }
+    o.current.clear()
 
     // Merge the two sorted sets. Only prior members of this space may remain in the outer band.
     let old = 0u64
-    let kept = 0u64
-    for i in 0..o.scratch.len() {
-        let v = o.scratch[i]
-        while old < o.current.len() && o.current[old].entity < v.entity {
-            o.exited.push(o.current[old].entity)
+    for key in o.slots {
+        let row = grid.rows[key.to_u32().to_u64()]
+        let entity = row.entity
+        let cell = cell_of(grid, row.state)
+        while old < o.previous.len() && o.previous[old].entity < entity {
+            o.exited.push(o.previous[old].entity)
             old += 1
         }
         let retained = false
-        if old < o.current.len() && o.current[old].entity == v.entity {
-            let before = o.current[old]
+        if old < o.previous.len() && o.previous[old].entity == entity {
+            let before = o.previous[old]
             old += 1
-            if before.state.space == v.state.space {
+            if before.cell.space == cell.space {
                 retained = true
-                if before.cell != v.cell { o.crossed.push(Crossing { entity: v.entity, from: before.cell, to: v.cell }) }
-            } else { o.exited.push(v.entity) }
+                if before.cell != cell { o.crossed.push(Crossing { entity, from: before.cell, to: cell }) }
+            } else { o.exited.push(entity) }
         }
         if !retained {
-            if area.margin != 0 && !v.state.position.within(area.center, area.radius) { continue }
-            o.entered.push(v.entity)
+            if area.margin != 0 && !row.state.position.within(area.center, area.radius) { continue }
+            o.entered.push(entity)
         }
-        if kept != i { o.scratch[kept] = v }
-        kept += 1
+        o.current.push(Visible { entity, state: row.state, cell })
     }
-    while old < o.current.len() {
-        o.exited.push(o.current[old].entity)
+    while old < o.previous.len() {
+        o.exited.push(o.previous[old].entity)
         old += 1
     }
-    o.scratch.truncate(kept)
-    std.mem.swap(mut o.current, mut o.scratch)
     search
 }

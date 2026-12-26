@@ -92,7 +92,13 @@ Containers can retain capacity from earlier populations. Use authoritative keys 
 
 Let P be the number of cells in the clipped query rectangle and K the number of candidates.
 For P ≤ N a sample takes P probes and checks K rows. Otherwise it checks N rows directly.
-For M matches in the outer disc and V previously visible members, sorting and merging cost
-O(M log M + V) time. Each observer reuses storage proportional to its largest recent sample
-and change lists. An extremely dense cell can still contain the entire population. See the
-[headless comparison](comparison.md) for measurements and limitations.
+A zero layer mask skips the search. For M matches in the outer disc, the observer sorts
+compact keys consisting of the entity index and its dense row number. One live generation
+per index guarantees that ordering by index is sufficient within one sample. The merge
+checks the full identity, including generation, across samples.
+
+Below 256 matches, comparison sorting takes O(M log M) time. Larger sets use up to four
+linear radix passes, one per varying byte of the index. The merge costs O(M + V) for V
+previously visible members. Each observer reuses storage proportional to its largest
+sample and change lists. An extremely dense cell can still contain the entire population.
+See the [headless comparison](comparison.md) for measurements and limitations.

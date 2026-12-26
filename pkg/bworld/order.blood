@@ -1,0 +1,45 @@
+// Kernel: sort_slots groups large candidate sets by successive bytes of the entity index.
+// Reference: pkg/bworld/order_tests.blood#comparison_order
+// Test: packed row order agrees with comparison sorting across all index bytes
+namespace bworld
+
+// One live generation per nonzero 32-bit index also bounds the dense row number to 32 bits.
+@inline
+priv fn slot_key(entity: Entity, row: u64) -> u64 { (entity.index().to_u64() << 32) | row }
+
+priv fn sort_slots(mut slots: Vec<u64>, mut work: Vec<u64>) {
+    if slots.len() < 256 {
+        slots.sort_unstable()
+        return
+    }
+
+    // Most populations occupy only the low one or two bytes of the index.
+    let different = 0u64
+    let sorted = true
+    for i in 1..slots.len() {
+        different |= slots[i] ^ slots[0]
+        if slots[i - 1] > slots[i] { sorted = false }
+    }
+    if sorted { return }
+    while work.len() < slots.len() { work.push(0) }
+    work.truncate(slots.len())
+
+    for byte in 0..4u64 {
+        let shift = 32 + byte * 8
+        if (different >> shift) & 255 == 0 { continue }
+        let next = [0u64; 256]
+        for key in slots { next[(key >> shift) & 255] += 1 }
+        let offset = 0u64
+        for n in mut next {
+            let count = n
+            n = offset
+            offset += count
+        }
+        for key in slots {
+            let bucket = (key >> shift) & 255
+            work[next[bucket]] = key
+            next[bucket] += 1
+        }
+        std.mem.swap(mut slots, mut work)
+    }
+}

@@ -1,0 +1,49 @@
+namespace bworld
+
+priv fn comparison_order(mut keys: Vec<u64>) { keys.sort_unstable() }
+
+test "packed row order agrees with comparison sorting across all index bytes" {
+    let keys: Vec<u64> = []
+    let work: Vec<u64> = []
+    for n in [0u32, 1, 255, 256, 257, 1024, 300, 2048] {
+        for step in [1u32, 257, 65_537, 16_777_217, 2_654_435_761] {
+            keys.clear()
+            for i in 0..n {
+                let index = std.u32.MAX.wrapping_sub(step.wrapping_mul(i))
+                let entity = test_entity(index)
+                keys.push(slot_key(entity, i.to_u64()))
+            }
+            let expected = keys.clone()
+            comparison_order(mut expected)
+            sort_slots(mut keys, mut work)
+            assert keys.view_of().eq(expected)
+            sort_slots(mut keys, mut work)
+            assert keys.view_of().eq(expected)
+        }
+    }
+}
+
+test "dense visibility preserves arbitrary keys, generations and row numbers after recycling" {
+    let .Some(grid) = Grid.new(32) else { assert false; return }
+    let area = Area { center: Position {}, radius: 5 }
+    let observer = Observer.new()
+    let expected: Vec<Entity> = []
+    for i in 0..801u32 {
+        let id = (i + 1).wrapping_mul(2_654_435_761)
+        let .Some(entity) = Entity.from_parts(id, std.u32.MAX - i) else { assert false; return }
+        assert grid.insert(entity, test_state(1, -2))
+        expected.push(entity)
+    }
+    expected.sort_unstable()
+    let _ = observer.sample(grid, area)
+    assert observer.entered().eq(expected)
+    for i in 0..expected.len() {
+        if i % 2 == 0 { assert grid.remove(expected[i]).is_some() }
+    }
+    let _ = observer.sample(grid, area)
+    assert observer.visible().len() == 400 && observer.exited().len() == 401
+    for i in 0..expected.len() {
+        if i % 2 == 0 { assert observer.exited()[i / 2] == expected[i] }
+        else { assert observer.visible()[i / 2].entity == expected[i] }
+    }
+}
