@@ -5,5 +5,5 @@ Package {
     entry: "session.main"
     deps: [Dep { name: "bworld" }]
     caps: [.Stdio]
-    ffi: Ffi { symbols: ["replay_session"] }
+    ffi: Ffi { symbols: ["replay_session", "crowd_stamp"] }
 }

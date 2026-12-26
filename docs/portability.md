@@ -33,8 +33,9 @@ node tools/check_web.mjs session.wasm
 The [check](../tools/check_web.mjs) verifies an empty module import list and repeated runs
 with several budgets. `replay_session(budget)` takes an unsigned 32-bit change budget and
 returns the total changes delivered. Zero signals an invalid budget or a failed replay.
-The export runs a fresh demonstration each call. It does not expose a persistent foreign
-handle to the grid.
+The second export, `crowd_stamp(radius)`, samples 1,024 entities near opposite coordinate
+limits. The script compares a checksum of their ordered identities against an independent
+JavaScript scan using BigInt. Both exports run a fresh demonstration on every call.
 
 In a browser, after making the compiled module available as an ArrayBuffer called `bytes`,
 the same entry point can run without a WASI shim.

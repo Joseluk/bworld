@@ -1,0 +1,30 @@
+/// Exercise both ordering paths in a WebAssembly host without importing any services.
+namespace session
+
+@export("crowd_stamp")
+pub fn crowd_stamp(radius: u32) -> u64 {
+    let .Some(grid) = bworld.Grid.new(7) else { return 0 }
+    for i in 0..1024u32 {
+        let index = (i + 1).wrapping_mul(2_654_435_761)
+        let .Some(entity) = bworld.Entity.from_parts(index, std.u32.MAX - i) else { return 0 }
+        let position = bworld.Position { x: std.i32.MIN + (i % 32).to_i32(), y: std.i32.MAX - (i / 32).to_i32() }
+        if !grid.insert(entity, bworld.State { position }) { return 0 }
+    }
+    let center = bworld.Position { x: std.i32.MIN + 15, y: std.i32.MAX - 15 }
+    let observer = bworld.Observer.new()
+    let _ = observer.sample(grid, bworld.Area { center, radius })
+    let stamp = 0u64
+    for v in observer.visible() {
+        let key = (v.entity.index().to_u64() << 32) | v.entity.generation().to_u64()
+        stamp = stamp.wrapping_mul(65599).wrapping_add(key)
+    }
+    stamp
+}
+
+test "dense native identity order matches the independent JavaScript scan" {
+    // tools/check_web.mjs calculates these with an index-ordered scan of local offsets.
+    assert crowd_stamp(0) == 10_050_845_731_796_811_280
+    assert crowd_stamp(9) == 3_242_045_306_237_705_944
+    assert crowd_stamp(10) == 18_263_027_094_509_075_048
+    assert crowd_stamp(std.u32.MAX) == 7_841_682_696_307_396_980
+}
