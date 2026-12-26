@@ -1,0 +1,77 @@
+# How to sample a world
+
+One `Grid` indexes projections from one source world. One `Observer` keeps the history of one
+view. All coordinates, cell widths, radii and margins use the same integer unit chosen by the
+application. For a 3D world, project onto its horizontal plane and apply height or line-of-sight
+rules in the application.
+
+## Identity and lifetime
+
+An `Entity` consists of a nonzero 32-bit index and a nonzero 32-bit generation. Never save the
+index alone. Two worlds can issue the same pair. Keep their grids separate, and discard observer
+history when changing source worlds. A zone or instance belongs to a world and has its own cells.
+
+1. Choose a nonzero width with `Grid.new(width)`. Width 0 returns `.None`. One grid can
+   contain multiple zones and instances. Pick a width near the typical viewing radius, then
+   compare candidate and probe counts on representative data.
+2. On spawn, insert the live key and a `State`. Only one generation can occupy an index.
+   Insertion returns false for any duplicate index. The grid allocates by occupancy, so high
+   indices and large empty regions need no preallocated slots.
+3. On movement, transfer or a change to the projection, call `grid.update(key, state)`.
+   It returns `.None` if the key is stale or absent. Otherwise `.Stayed` means the same cell,
+   including movement within it. `.Crossed { from, to }` gives both cells. A direct teleport
+   reports only its endpoints. Increment `revision` when application data needs refreshing.
+4. Remove the projection on despawn. `grid.remove(key)` returns the old state or `.None`.
+   Late updates and removals for the old generation cannot touch its replacement. The grid
+   cannot tell whether an *unoccupied* index is live. Check liveness before inserting.
+
+## Using becs
+
+The optional [adapter](../adapters/becs/lib.blood) uses the public
+[becs identity contract](https://github.com/Joseluk/becs/blob/main/docs/identity.md).
+Include the packages `becs`, `bworld` and `bworld-becs` in one Blood workspace and depend
+on the ones you use. `bworld_becs.project(world, e)` checks `world.alive(e)` and returns
+a key for insertions. Save it for removals. `bworld_becs.resolve(world, key)` reconstructs
+a handle from both parts and checks liveness again.
+
+Run `python tools/test_becs.py ../becs` with a local checkout of becs. It stages the packages
+under `target/`, then checks, lints and runs the consumer test against the actual ECS.
+The default workspace uses synthetic keys and has no sibling checkout requirement.
+
+## Sampling and targeting
+
+Finish updating the grid before sampling all observers for a tick. The `Area` specifies a
+center, closed radius, space, layer mask, optional excluded entity and optional retention
+margin. Position coordinates are signed 32-bit integers. Width and radii are unsigned 32-bit
+integers. A cell of width 10 at x = -1 covers positions -10 through -1.
+
+- `observer.sample(grid, area)` replaces the previous results. The returned `Search` counts
+  cell probes and candidate rows visited. `full_scan` indicates that the bounding rectangle
+  contained more cells than there were indexed entities.
+- `visible()` lends the current identities, states and cells. `find(key)` searches that sample.
+  The lists are in ascending index, then generation order. Read the slices before sampling again.
+- `exited()` lists old keys to forget. `entered()` lists new keys. Apply exits first, including
+  when the observer and an entity move together into a new space. `crossed()` lists changes
+  of cell for continuous members in the same space. For every intermediate move use the
+  immediate result of `Grid.update`.
+- A nonzero margin keeps an existing member visible through `radius + margin` (saturated
+  at `u32.MAX`). A new generation or a different space starts with a fresh radius check.
+  Exclusion and layers always apply. At least one layer bit must be shared.
+- `grid.target(area, key)` looks up a selected target in the **current** grid and checks
+  the strict radius. Use an area centered on the actor with the applicable interaction
+  range and exclude the actor. Recheck liveness, authorization and any game-specific rules
+  before acting. A previous sample or selection alone grants no permission.
+
+## Cost
+
+Rows live in a dense array with links between members of the same cell. The grid maintains
+hash tables for indices and occupied cells. An insertion, update, removal or target lookup
+takes expected O(1) time. Grid storage is O(N + C) for N indexed rows and C occupied cells.
+Containers can retain capacity from earlier populations. Use authoritative keys and positions.
+
+Let P be the number of cells in the clipped query rectangle and K the number of candidates.
+For P ≤ N a sample takes P probes and checks K rows. Otherwise it checks N rows directly.
+For M matches in the outer disc and V previously visible members, sorting and merging cost
+O(M log M + V) time. Each observer reuses storage proportional to its largest recent sample
+and change lists. An extremely dense cell can still contain the entire population. See the
+[headless comparison](comparison.md) for measurements and limitations.

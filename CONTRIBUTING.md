@@ -1,7 +1,7 @@
 # Contributing to bworld
 
-bworld is in planning, so what helps most now is an issue: what your game needs, what the plan in the
-[README](README.md#status) leaves out, or what will not work. For a large change, please open one first.
+The [public API](README.md#status) is experimental. For a large change, please open an issue first
+describing the workload, the expected behavior and a way to test it.
 
 ## Build and test
 
@@ -17,8 +17,9 @@ Clang and the Visual Studio Build Tools, as [its guide](https://github.com/anoma
 
 ## Design first
 
-bworld is not a port, so a change of design starts with an issue: what a game needs, what it costs for each player and
-each entity, and how to measure it.
+bworld has its own design. Describe the cost for each observer and entity and how to measure it.
+Keep the core independent of host services and the ECS implementation. Extend the
+[headless comparison](docs/comparison.md) when changing visibility rules.
 
 ## The pictures
 
