@@ -85,8 +85,9 @@ integers. A cell of width 10 at x = -1 covers positions -10 through -1.
 
 ## Cost
 
-Rows live in a dense array with links between members of the same cell. The grid maintains
-hash tables for indices and occupied cells. An insertion, update, removal or target lookup
+Rows live in a dense array with links between members of the same cell. Each row caches
+its cell coordinates and uses 32-bit links. The grid maintains hash tables for indices
+and occupied cells. An insertion, update, removal or target lookup
 takes expected O(1) time. Grid storage is O(N + C) for N indexed rows and C occupied cells.
 Containers can retain capacity from earlier populations. Use authoritative keys and positions.
 

@@ -12,7 +12,7 @@ pub enum Transfer { Applied, Missing(Entity), WrongSpace(Entity), Duplicate(Enti
 /// The application still owns any corresponding component changes in the source world.
 pub fn Grid.transfer(mut grid: Grid, source: Space, destination: Space, arrivals: [Arrival]) -> Transfer {
     let seen = Set.new<Entity>()
-    let slots: Vec<u64> = []
+    let slots: Vec<u32> = []
     for arrival in arrivals {
         let entity = arrival.entity
         let .Some(slot) = row_of(grid, entity) else { return .Missing(entity) }

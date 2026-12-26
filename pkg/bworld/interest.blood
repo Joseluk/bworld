@@ -99,7 +99,7 @@ priv fn gather(grid: Grid, area: Area, mut out: Vec<u64>) -> Search {
             while slot != 0 {
                 let row = grid.rows[slot - 1]
                 if matches(area, row.entity, row.state, radius) {
-                    out.push(slot_key(row.entity, slot - 1))
+                    out.push(slot_key(row.entity, slot.to_u64() - 1))
                 }
                 candidates += 1
                 slot = row.next
@@ -126,9 +126,9 @@ pub fn Observer.sample(mut o: Observer, grid: Grid, area: Area) -> Search {
     // Merge the two sorted sets. Only prior members of this space may remain in the outer band.
     let old = 0u64
     for key in o.slots {
-        let row = grid.rows[key.to_u32().to_u64()]
+        let row = grid.rows[key.to_u32()]
         let entity = row.entity
-        let cell = cell_of(grid, row.state)
+        let cell = cell_of(row)
         while old < o.previous.len() && o.previous[old].entity < entity {
             o.exited.push(o.previous[old].entity)
             old += 1

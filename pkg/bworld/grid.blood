@@ -14,21 +14,24 @@ pub struct State {
 @derive(Copy, Eq)
 pub enum Motion { Stayed, Crossed { from: Cell, to: Cell } }
 
-// The maps and both links count from one. Zero terminates a cell's list.
+// One live entity per nonzero 32-bit index bounds the number of rows. Links count from one.
+// Store the cell coordinates here so every observer can reuse the same division.
 @derive(Copy)
 priv struct Row {
     entity: Entity
     state: State
-    previous: u64 = 0
-    next: u64 = 0
+    cell_x: i32
+    cell_y: i32
+    previous: u32 = 0
+    next: u32 = 0
 }
 
 /// Keep one grid per source world. The source owns entity allocation and despawning.
 pub struct Grid {
     priv width: u32
     priv rows: Vec<Row>
-    priv by_index: Map<u32, u64>
-    priv heads: Map<Cell, u64>
+    priv by_index: Map<u32, u32>
+    priv heads: Map<Cell, u32>
 }
 
 pub fn Grid.new(width: u32) -> Option<Grid> {
@@ -44,9 +47,9 @@ pub fn Grid.cell(grid: Grid, space: Space, position: Position) -> Cell {
     cell_at(space, position, grid.width)
 }
 
-priv fn cell_of(grid: Grid, state: State) -> Cell { grid.cell(state.space, state.position) }
+priv fn cell_of(row: Row) -> Cell { Cell { space: row.state.space, x: row.cell_x, y: row.cell_y } }
 
-priv fn row_of(grid: Grid, entity: Entity) -> Option<u64> {
+priv fn row_of(grid: Grid, entity: Entity) -> Option<u32> {
     let slot = grid.by_index.get_cloned(entity.index())?
     if grid.rows[slot - 1].entity != entity { return .None }
     .Some(slot)
@@ -57,14 +60,14 @@ pub fn Grid.state(grid: Grid, entity: Entity) -> Option<State> {
     .Some(grid.rows[slot - 1].state)
 }
 
-priv fn link(mut grid: Grid, slot: u64, cell: Cell) {
+priv fn link(mut grid: Grid, slot: u32, cell: Cell) {
     let head = grid.heads.replace(cell, slot) ?? 0
     grid.rows[slot - 1].previous = 0
     grid.rows[slot - 1].next = head
     if head != 0 { grid.rows[head - 1].previous = slot }
 }
 
-priv fn unlink(mut grid: Grid, slot: u64, cell: Cell) {
+priv fn unlink(mut grid: Grid, slot: u32, cell: Cell) {
     let row = grid.rows[slot - 1]
     if row.next != 0 { grid.rows[row.next - 1].previous = row.previous }
     if row.previous != 0 { grid.rows[row.previous - 1].next = row.next }
@@ -75,10 +78,10 @@ priv fn unlink(mut grid: Grid, slot: u64, cell: Cell) {
 /// Refuse an occupied index, including another generation. Remove its old projection first.
 pub fn Grid.insert(mut grid: Grid, entity: Entity, state: State) -> bool {
     if grid.by_index.contains(entity.index()) { return false }
-    let slot = grid.rows.len() + 1
-    grid.rows.push(Row { entity, state })
+    let slot = (grid.rows.len() + 1).to_u32()
+    let cell = grid.cell(state.space, state.position)
+    grid.rows.push(Row { entity, state, cell_x: cell.x, cell_y: cell.y })
     grid.by_index.insert(entity.index(), slot)
-    let cell = cell_of(grid, state)
     link(mut grid, slot, cell)
     true
 }
@@ -89,12 +92,14 @@ pub fn Grid.update(mut grid: Grid, entity: Entity, state: State) -> Option<Motio
     .Some(replace_state(mut grid, slot, state))
 }
 
-priv fn replace_state(mut grid: Grid, slot: u64, state: State) -> Motion {
-    let from = cell_of(grid, grid.rows[slot - 1].state)
-    let to = cell_of(grid, state)
+priv fn replace_state(mut grid: Grid, slot: u32, state: State) -> Motion {
+    let from = cell_of(grid.rows[slot - 1])
+    let to = grid.cell(state.space, state.position)
     grid.rows[slot - 1].state = state
     if from == to { return .Stayed }
     unlink(mut grid, slot, from)
+    grid.rows[slot - 1].cell_x = to.x
+    grid.rows[slot - 1].cell_y = to.y
     link(mut grid, slot, to)
     .Crossed { from, to }
 }
@@ -103,14 +108,14 @@ priv fn replace_state(mut grid: Grid, slot: u64, state: State) -> Motion {
 pub fn Grid.remove(mut grid: Grid, entity: Entity) -> Option<State> {
     let slot = row_of(grid, entity)?
     let state = grid.rows[slot - 1].state
-    let cell = cell_of(grid, state)
+    let cell = cell_of(grid.rows[slot - 1])
     unlink(mut grid, slot, cell)
     let _ = grid.by_index.remove(entity.index())
     let last = grid.rows.len()
-    if slot != last {
+    if slot.to_u64() != last {
         let row = grid.rows[last - 1]
         if row.previous == 0 {
-            let head = cell_of(grid, row.state)
+            let head = cell_of(row)
             grid.heads.insert(head, slot)
         } else { grid.rows[row.previous - 1].next = slot }
         if row.next != 0 { grid.rows[row.next - 1].previous = slot }
