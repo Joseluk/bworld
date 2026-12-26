@@ -54,5 +54,10 @@ That example requests standard output.
 
 The core has no platform startup, renderer or event loop. Use it from the application's Blood
 code or expose a small application-specific boundary as the web example does. The project
-does not ship Android or iOS bindings. No mobile device or SDK build is covered by the
-native and WebAssembly checks.
+does not ship Android or iOS bindings. The desktop and WebAssembly checks do not cover
+mobile devices. The local Windows build lacked the iPhoneOS SDK, so the iOS static
+library remains unverified. On a host with Xcode and the SDK, the example build to test is
+
+```sh
+blood build --release session --emit staticlib --target ios-arm64 --emit-header session.h -o libsession.a
+```

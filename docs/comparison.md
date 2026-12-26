@@ -11,11 +11,11 @@ in [space_tests.blood](../pkg/bworld/space_tests.blood) and
 ## Reproduce
 
 From the repository root with Blood 0.0.23, Clang and Python 3, build once and run
-the four scenes three times each. The executable can have any name.
+the four scenes five times each. The executable can have any name.
 
 ```sh
 blood build --release bworld_sim.main -o bworld-sim.exe
-python tools/compare.py ./bworld-sim.exe --runs 3 --seed 41
+python tools/compare.py ./bworld-sim.exe --runs 5 --seed 41 --records
 ```
 
 For one run, use `blood run --release bworld_sim.main -- instances 41`. The last argument
@@ -34,23 +34,28 @@ support the requested options and produce the same non-timing fields.
 
 ## Observations
 
-One local run of the commands above used Blood 0.0.23 (`5451f8f8`), release mode, Windows
-x86-64 and an AMD Ryzen 7 9800X3D on a shared machine. Counts are for **one** pass with
-seed 41. The time columns are medians of three passes, in milliseconds, rounded to two
-decimals. These are elapsed times for all observer samples in a scene, including the first
-allocation, with the grid measured first on each tick. They exclude scene generation, grid
-maintenance, validation, checksumming and output.
+We compared [the compact ordering and cached cells](https://github.com/Joseluk/bworld/commit/3f6e5b0c02144e403953088e6dfd2df6341db01c)
+with [the previous grid](https://github.com/Joseluk/bworld/commit/7ab25d9bb0dde12e4b1da2e4383a3a7829334166).
+To repeat the comparison, build the previous revision as `previous.exe` in a separate
+checkout and append `--against ./previous.exe` to the Python command above.
 
-| Scene | Slots | Observers × ticks | Matched | Candidates | Reference slots | Grid ms | Scan ms |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| field | 4,096 | 64 × 64 | 4,096 | 268,318 | 16,777,216 | 14.79 | 97.55 |
-| crowd | 4,096 | 32 × 32 | 1,024 | 3,853,339 | 4,194,304 | 290.55 | 127.70 |
-| instances | 8,192 | 96 × 48 | 4,608 | 670,422 | 37,748,736 | 45.56 | 348.58 |
-| sparse | 100,000 | 256 × 8 | 2,048 | 56,919 | 204,800,000 | 11.34 | 1,048.89 |
+The local run used Blood 0.0.23 (`5451f8f8`), release mode, Windows x86-64 and an AMD
+Ryzen 7 9800X3D on a shared machine. Counts are for **one** pass with seed 41. Times
+are medians of five passes per build, in milliseconds, rounded to three decimals. Each
+time covers all observer samples in a scene, including the first allocation. Each tick
+measures the grid first, then the scan. The scan column uses the current build. Times
+exclude scene generation, grid maintenance, validation, checksumming, replication and output.
+
+| Scene | Slots | Observers × ticks | Matched | Candidates | Reference slots | Grid ms | Scan ms | Previous grid ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| field | 4,096 | 64 × 64 | 4,096 | 268,318 | 16,777,216 | 8.793 | 91.481 | 12.835 |
+| crowd | 4,096 | 32 × 32 | 1,024 | 3,853,339 | 4,194,304 | 65.393 | 70.745 | 330.025 |
+| instances | 8,192 | 96 × 48 | 4,608 | 670,422 | 37,748,736 | 20.056 | 191.534 | 32.838 |
+| sparse | 100,000 | 256 × 8 | 2,048 | 56,919 | 204,800,000 | 7.508 | 884.754 | 7.929 |
 
 The crowd starts within 72 units of the origin on each axis. Most queries touch most
-entities. Traversing the cell lists and sorting visible members costs more here than
-walking the reference's already ordered slots. The sparse scene starts within 8,192
+entities. Sorting compact keys instead of whole projections helped most here, but the
+gap to a linear scan remains small relative to machine noise. The sparse scene starts within 8,192
 units on each axis. Its queries discard almost all slots before doing a distance test.
 The instances scene partitions the population across eight spaces. The field uses one
 space and a starting extent of 1,024 units.
@@ -80,8 +85,7 @@ Both incremental streams use an unlimited change budget and immediate in-memory 
 Record sizes vary, so these counts cannot establish a byte saving. The
 [separate delivery test](../pkg/bworld-sim/delivery_tests.blood) covers delays and refusals.
 
-The command `python tools/compare.py ./bworld-sim.exe --runs 3 --seed 41 --records`
-returned the following counts on each pass.
+Both builds returned the following counts on each pass.
 
 | Scene | Snapshots | Incremental | Scheduled | Lagged | Active | Due |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
