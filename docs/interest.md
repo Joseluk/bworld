@@ -25,6 +25,20 @@ history when changing source worlds. A zone or instance belongs to a world and h
    Late updates and removals for the old generation cannot touch its replacement. The grid
    cannot tell whether an *unoccupied* index is live. Check liveness before inserting.
 
+## Moving a group
+
+Use `grid.transfer(source, destination, arrivals)` between samples to move several entities
+together. Each `Arrival` contains an entity and its destination position. The grid first
+checks all identities, their source space and uniqueness. `.Missing(key)`, `.WrongSpace(key)`
+or `.Duplicate(key)` identifies the first rejected input. Rejection leaves the entire index
+intact. On `.Applied`, every arrival has its new position and space with the previous
+layers and revision. An empty list succeeds. Equal spaces allow a group teleport.
+
+The operation takes expected O(group size) time and temporary storage. This transaction
+covers the grid only. Coordinate ECS component changes and any content prerequisites at
+the application boundary. Sample both spaces after the change. Old observers see exits,
+new observers see entries, and followers crossing to the same destination start a fresh view.
+
 ## Using becs
 
 The optional [adapter](../adapters/becs/lib.blood) uses the public
@@ -34,9 +48,16 @@ on the ones you use. `bworld_becs.project(world, e)` checks `world.alive(e)` and
 a key for insertions. Save it for removals. `bworld_becs.resolve(world, key)` reconstructs
 a handle from both parts and checks liveness again.
 
-Run `python tools/test_becs.py ../becs` with a local checkout of becs. It stages the packages
-under `target/`, then checks, lints and runs the consumer test against the actual ECS.
+Run `python tools/test_becs.py ../becs` with a local checkout of becs. Add `--rev 73f7206`
+to select a commit with the query API while work continues in that checkout. The script stages
+the three packages under `target/`, checks and lints them, then runs the adapter tests.
 The default workspace uses synthetic keys and has no sibling checkout requirement.
+
+The [changed-position example](../adapters/becs/changed_tests.blood) uses a cached becs query
+to visit only written positions. It borrows the table column, projects two signed coordinates
+and advances the change cursor after processing the batch. It explicitly forwards component
+removal and despawn to the grid. A change query over data that still exists cannot report
+the items that disappeared. Choose the component layout and space mapping in your application.
 
 ## Sampling and targeting
 

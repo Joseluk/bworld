@@ -1,0 +1,53 @@
+/// Example application layout for a table component with one word per signed coordinate.
+namespace bworld_becs
+
+priv fn sync_positions(world: becs.World, query: becs.Query, positions: becs.Component, mut grid: bworld.Grid) -> u64 {
+    world.each(query, 64) { batch =>
+        let .Some(words) = batch.column(positions) else { assert false; return }
+        for i in 0..batch.len() {
+            let .Some(key) = project(world, batch.entities()[i]) else { assert false; return }
+            let position = bworld.Position { x: words[2 * i].to_i32(), y: words[2 * i + 1].to_i32() }
+            let state = bworld.State { position }
+            if grid.state(key).is_some() { assert grid.update(key, state).is_some() }
+            else { assert grid.insert(key, state) }
+        }
+    }
+}
+
+test "becs adapter projects only the changed position batches into an observer" {
+    let world = becs.World.new()
+    let positions = world.register_words(.Table, 2)
+    let q = world.query(becs.Filter.new().changed(positions, world.version()))
+    let .Some(grid) = bworld.Grid.new(10) else { assert false; return }
+    let observer = bworld.Observer.new()
+    let area = bworld.Area { center: bworld.Position {}, radius: 5 }
+    let .Some(first) = world.spawn() else { assert false; return }
+    let .Some(second) = world.spawn() else { assert false; return }
+    let .Some(old) = project(world, first) else { assert false; return }
+    let .Some(key) = project(world, second) else { assert false; return }
+    assert world.set_words(first, positions, [0u64, 0])
+    assert world.set_words(second, positions, [9u64, 0])
+    assert sync_positions(world, q, positions, mut grid) == 2
+    let _ = observer.sample(grid, area)
+    assert observer.entered().eq([old])
+    assert world.since(q, world.version())
+    assert sync_positions(world, q, positions, mut grid) == 0
+
+    let x = -3i32
+    assert world.set_words(second, positions, [x.to_u64(), 4u64])
+    assert sync_positions(world, q, positions, mut grid) == 1
+    let _ = observer.sample(grid, area)
+    assert observer.entered().eq([key]) && observer.visible().len() == 2
+    let .Some(target) = grid.target(area, key) else { assert false; return }
+    assert target.position.x == -3 && target.position.y == 4
+    assert resolve(world, key) == .Some(second)
+
+    // Change queries visit present data. The owner also forwards removals and despawns.
+    assert world.since(q, world.version())
+    assert world.remove(first, positions) && grid.remove(old).is_some()
+    assert world.despawn(second) && grid.remove(key).is_some()
+    assert sync_positions(world, q, positions, mut grid) == 0
+    let _ = observer.sample(grid, area)
+    assert observer.exited().eq([old, key]) && resolve(world, key).is_none()
+    assert world.release_query(q)
+}

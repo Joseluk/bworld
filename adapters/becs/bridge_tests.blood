@@ -1,6 +1,6 @@
 namespace bworld_becs
 
-test "a saved target cannot follow a recycled becs slot" {
+test "becs adapter keeps a saved target from following a recycled slot" {
     let world = becs.World.new()
     let .Some(grid) = bworld.Grid.new(8) else { assert false; return }
     let .Some(first) = world.spawn() else { assert false; return }
