@@ -1,0 +1,31 @@
+/// Transfer an entire group to a zone or instance between observer samples.
+namespace bworld
+
+@derive(Copy, Eq)
+pub struct Arrival { pub entity: Entity, pub position: Position }
+
+/// The first rejected arrival in input order. No projection moves on rejection.
+@derive(Copy, Eq)
+pub enum Transfer { Applied, Missing(Entity), WrongSpace(Entity), Duplicate(Entity) }
+
+/// Update positions and space together. Revisions and visibility layers follow each entity.
+/// The application still owns any corresponding component changes in the source world.
+pub fn Grid.transfer(mut grid: Grid, source: Space, destination: Space, arrivals: [Arrival]) -> Transfer {
+    let seen = Set.new<Entity>()
+    let slots: Vec<u64> = []
+    for arrival in arrivals {
+        let entity = arrival.entity
+        let .Some(slot) = row_of(grid, entity) else { return .Missing(entity) }
+        if grid.rows[slot - 1].state.space != source { return .WrongSpace(entity) }
+        if !seen.insert(entity) { return .Duplicate(entity) }
+        slots.push(slot)
+    }
+
+    // Updating a projection only relinks it. None of the validated row numbers can move.
+    for i in 0..slots.len() {
+        let before = grid.rows[slots[i] - 1].state
+        let next = State { space: destination, position: arrivals[i].position, ..before }
+        let _ = replace_state(mut grid, slots[i], next)
+    }
+    .Applied
+}

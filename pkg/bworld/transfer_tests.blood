@@ -1,0 +1,48 @@
+namespace bworld
+
+test "a rejected group transfer leaves even the first arrival at its source" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let source = Space {}
+    let destination = Space { instance: 1 }
+    let a = Arrival { entity: test_entity(1), position: Position { x: 4 } }
+    let b = Arrival { entity: test_entity(2), position: Position { x: -4 } }
+    let .Some(expired) = Entity.from_parts(2, 2) else { assert false; return }
+    let state = test_state(-1, 1)
+    assert grid.insert(a.entity, state)
+    assert grid.insert(b.entity, State { space: destination, ..state })
+    assert grid.transfer(source, destination, [a, b]) == .WrongSpace(b.entity)
+    assert grid.transfer(source, destination, [a, a]) == .Duplicate(a.entity)
+    assert grid.transfer(source, destination, [a, Arrival { entity: expired, ..b }]) == .Missing(expired)
+    assert grid.state(a.entity) == .Some(state)
+    assert grid.state(b.entity) == .Some(State { space: destination, ..state })
+    let members: Vec<Entity> = []
+    grid.occupants_into(grid.cell(source, state.position), mut members)
+    assert members.view_of().eq([a.entity]) && grid.occupied_cells() == 2
+}
+
+test "a whole group appears at the destination with fresh interest and preserved state" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let a = Arrival { entity: test_entity(1), position: Position { x: 4 } }
+    let b = Arrival { entity: test_entity(2), position: Position { x: -4 } }
+    let state = State { position: Position {}, revision: 9, layers: 2 }
+    assert grid.insert(b.entity, state) && grid.insert(a.entity, state)
+    let destination = Space { zone: 3, instance: 8 }
+    let source_area = Area { center: Position {}, radius: 5 }
+    let destination_area = Area { space: destination, ..source_area }
+    let here = Observer.new()
+    let there = Observer.new()
+    let _ = here.sample(grid, source_area)
+    let _ = there.sample(grid, destination_area)
+    assert grid.transfer(state.space, destination, [b, a]) == .Applied
+    assert grid.len() == 2 && grid.occupied_cells() == 2
+    let _ = here.sample(grid, source_area)
+    let _ = there.sample(grid, destination_area)
+    assert here.exited().eq([a.entity, b.entity]) && there.entered().eq(here.exited())
+    assert grid.target(source_area, a.entity).is_none()
+    assert grid.target(destination_area, a.entity) == .Some(State { position: a.position, space: destination, ..state })
+    assert grid.transfer(destination, destination, []) == .Applied
+    assert grid.transfer(destination, destination, [Arrival { position: b.position, ..a }]) == .Applied
+    let _ = there.sample(grid, destination_area)
+    assert there.crossed().len() == 1 && there.crossed()[0].entity == a.entity
+    assert grid.occupied_cells() == 1
+}

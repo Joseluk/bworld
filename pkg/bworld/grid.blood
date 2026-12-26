@@ -86,13 +86,17 @@ pub fn Grid.insert(mut grid: Grid, entity: Entity, state: State) -> bool {
 /// Replace a projection, returning none for an absent or stale identity.
 pub fn Grid.update(mut grid: Grid, entity: Entity, state: State) -> Option<Motion> {
     let slot = row_of(grid, entity)?
+    .Some(replace_state(mut grid, slot, state))
+}
+
+priv fn replace_state(mut grid: Grid, slot: u64, state: State) -> Motion {
     let from = cell_of(grid, grid.rows[slot - 1].state)
     let to = cell_of(grid, state)
     grid.rows[slot - 1].state = state
-    if from == to { return .Some(.Stayed) }
+    if from == to { return .Stayed }
     unlink(mut grid, slot, from)
     link(mut grid, slot, to)
-    .Some(.Crossed { from, to })
+    .Crossed { from, to }
 }
 
 /// Fill the gap with the last row, repairing the two links that used to point to it.
