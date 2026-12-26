@@ -1,0 +1,15 @@
+/// Identity conversions at the boundary of one becs world and its spatial index.
+namespace bworld_becs
+
+/// Only live entities may be projected into the grid. Keep the key until removal.
+pub fn project(world: becs.World, entity: becs.Entity) -> Option<bworld.Entity> {
+    if !world.alive(entity) { return .None }
+    bworld.Entity.from_parts(entity.index(), entity.generation())
+}
+
+/// Recheck liveness just before using a key, including a target selected on a previous tick.
+pub fn resolve(world: becs.World, key: bworld.Entity) -> Option<becs.Entity> {
+    let entity = becs.Entity.from_parts(key.index(), key.generation())?
+    if !world.alive(entity) { return .None }
+    .Some(entity)
+}

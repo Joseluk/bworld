@@ -1,0 +1,20 @@
+namespace bworld_becs
+
+test "a saved target cannot follow a recycled becs slot" {
+    let world = becs.World.new()
+    let .Some(grid) = bworld.Grid.new(8) else { assert false; return }
+    let .Some(first) = world.spawn() else { assert false; return }
+    let .Some(key) = project(world, first) else { assert false; return }
+    let state = bworld.State { position: bworld.Position { x: 4 } }
+    assert grid.insert(key, state)
+    assert resolve(world, key) == .Some(first)
+    assert world.despawn(first)
+    assert project(world, first).is_none()
+    assert grid.remove(key) == .Some(state)
+    let .Some(next) = world.spawn() else { assert false; return }
+    let .Some(other) = project(world, next) else { assert false; return }
+    assert next.index() == first.index() && key != other
+    assert grid.insert(other, state)
+    assert resolve(world, key).is_none() && grid.state(key).is_none()
+    assert resolve(world, other) == .Some(next) && grid.state(other) == .Some(state)
+}
