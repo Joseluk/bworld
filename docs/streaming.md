@@ -50,6 +50,8 @@ Unloading first keeps the resident count at or below 65,536 even after a partial
 
 For a positive budget the planner visits up to `V` positions, scans the `R` resident cells and
 sorts all `D` changes before taking the requested prefix. With average constant-time set
-operations, planning costs O(V + R + D log D) time and O(V + R) space. The budget limits host
-actions. Planning can still examine the whole difference, up to 131,072 changes. Committing
-costs one set update per successful action.
+operations, gathering and sorting cost O(V + R + D log D) time. The stream reuses its
+target set and action buffers. Their capacity reflects peak demand and clearing a set
+can cost time proportional to its capacity. The budget limits host actions. Planning can
+still examine the whole difference, up to 131,072 changes. Committing costs one set
+update per successful action.

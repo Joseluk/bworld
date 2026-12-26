@@ -121,3 +121,22 @@ test "query results and events ignore the order of insertions and linked lists" 
     let _ = o.sample(grid, Area { center: Position { x: -1 }, ..area })
     for i in 0..50u64 { assert o.exited()[i] == test_entity(i.to_u32() + 1) }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn steady_sample(mut o: Observer, grid: Grid, area: Area) -> Search {
+    o.sample(grid, area)
+}
+
+test "a warmed observer samples a dense unchanged cell without new heap allocations" {
+    let .Some(grid) = Grid.new(16) else { assert false; return }
+    let o = Observer.new()
+    let area = Area { center: Position { x: 8, y: 8 }, radius: 5 }
+    for i in 0..512u32 {
+        assert grid.insert(test_entity((i * 43) % 512 + 1), test_state(8, 8))
+    }
+    let _ = o.sample(grid, area)
+    let _ = o.sample(grid, area)
+    let result = steady_sample(mut o, grid, area)
+    assert result.probes == 1 && result.candidates == 512 && o.visible().len() == 512
+    assert o.entered().is_empty() && o.exited().is_empty() && o.crossed().is_empty()
+}

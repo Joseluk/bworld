@@ -123,3 +123,17 @@ test "a full target fits and one extra visit fails even with a small budget" {
     assert s.actions().len() == 65_536
     assert s.actions()[65_535] == .Unload(stream_cell(65_535, 0))
 }
+
+@budget(max_heap_allocs: 0)
+priv fn repeat_plan(mut s: Stream, centers: [Cell]) -> bool {
+    s.plan(centers, 10, 12, 8)
+}
+
+test "a repeated stream plan reuses its target and proposal buffers" {
+    let s = Stream.new()
+    let centers = [stream_cell(-1, 0), stream_cell(1, 0)]
+    assert s.plan(centers, 10, 12, 8)
+    let first = s.actions().to_vec()
+    assert repeat_plan(mut s, centers)
+    assert s.actions().eq(first)
+}

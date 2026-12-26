@@ -7,11 +7,12 @@ pub enum StreamAction { Unload(Cell), Load(Cell) }
 
 pub struct Stream {
     priv resident: Set<Cell>
+    priv target: Set<Cell>
     priv batch: Vec<StreamAction>
 }
 
 pub fn Stream.new() -> Stream {
-    Stream { resident: Set.new(), batch: [] }
+    Stream { resident: Set.new(), target: Set.new(), batch: [] }
 }
 
 pub fn Stream.loaded(s: Stream, cell: Cell) -> bool { s.resident.contains(cell) }
@@ -24,17 +25,17 @@ pub fn Stream.plan(mut s: Stream, centers: [Cell], load: u32, keep: u32, budget:
     if centers.len() > 65_536 / (side * side) { return false }
     if budget == 0 { return true }
 
-    let target: Set<Cell> = Set.new()
+    s.target.clear()
     for center in centers {
-        include_square(mut target, s.resident, center, load.to_i64(), keep.to_i64())
+        include_square(mut s.target, s.resident, center, load.to_i64(), keep.to_i64())
     }
     for cell in s.resident.items_view() {
-        if !target.contains(cell) { s.batch.push(.Unload(cell)) }
+        if !s.target.contains(cell) { s.batch.push(.Unload(cell)) }
     }
-    for cell in target.items_view() {
+    for cell in s.target.items_view() {
         if !s.resident.contains(cell) { s.batch.push(.Load(cell)) }
     }
-    s.batch.sort()
+    s.batch.sort_unstable()
     s.batch.truncate(budget.to_u64())
     true
 }
