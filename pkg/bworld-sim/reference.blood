@@ -1,0 +1,61 @@
+/// An independent scan in source index order. Coordinates stay below 100,000 units on each axis.
+namespace bworld_sim
+
+priv struct Reference {
+    current: Vec<bworld.Visible> = []
+    previous: Vec<bworld.Visible> = []
+    entered: Vec<bworld.Entity> = []
+    exited: Vec<bworld.Entity> = []
+    crossed: Vec<bworld.Crossing> = []
+}
+
+priv fn quotient(value: i32, width: i32) -> i32 {
+    let n = value / width
+    if n * width > value { n - 1 } else { n }
+}
+
+priv fn reference_cell(state: bworld.State, width: i32) -> bworld.Cell {
+    let p = state.position
+    bworld.Cell { space: state.space, x: quotient(p.x, width), y: quotient(p.y, width) }
+}
+
+priv fn in_range(body: Body, area: bworld.Area, retained: bool) -> bool {
+    if !body.live || body.state.space != area.space || area.exclude == .Some(body.entity) { return false }
+    if body.state.layers & area.layers == 0 { return false }
+    let dx = (body.state.position.x - area.center.x).to_i64()
+    let dy = (body.state.position.y - area.center.y).to_i64()
+    let r = area.radius.to_i64() + (if retained { area.margin.to_i64() } else { 0 })
+    dx * dx + dy * dy <= r * r
+}
+
+// Each slot is visited, including vacant slots. Previous samples are read in index order.
+priv fn scan(mut reference: Reference, bodies: [Body], area: bworld.Area, width: i32) {
+    std.mem.swap(mut reference.previous, mut reference.current)
+    reference.current.clear()
+    reference.entered.clear()
+    reference.exited.clear()
+    reference.crossed.clear()
+    let i = 0u64
+    for body in bodies {
+        let entity = body.entity
+        let previous = reference.previous
+        let known = i < previous.len() && previous[i].entity.index() == entity.index()
+        let retained = known && previous[i].entity == entity && previous[i].state.space == area.space
+        let visible = in_range(body, area, retained)
+        if known && (!retained || !visible) { reference.exited.push(previous[i].entity) }
+        if visible {
+            let cell = reference_cell(body.state, width)
+            reference.current.push(bworld.Visible { entity, state: body.state, cell })
+            if !retained { reference.entered.push(entity) }
+            else if previous[i].cell != cell {
+                reference.crossed.push(bworld.Crossing { entity, from: previous[i].cell, to: cell })
+            }
+        }
+        if known { i += 1 }
+    }
+}
+
+priv fn same(reference: Reference, observer: bworld.Observer) -> bool {
+    std.slice.eq(reference.current, observer.visible()) && std.slice.eq(reference.entered, observer.entered()) &&
+        std.slice.eq(reference.exited, observer.exited()) && std.slice.eq(reference.crossed, observer.crossed())
+}

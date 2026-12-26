@@ -1,0 +1,23 @@
+/// An observer watches a target cross a cell boundary and move out of reach.
+namespace interest
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(grid) = bworld.Grid.new(8) else { return 1 }
+    let .Some(target) = bworld.Entity.from_parts(7, 1) else { return 1 }
+    let state = bworld.State { position: bworld.Position { x: 7 } }
+    if !grid.insert(target, state) { return 1 }
+
+    let observer = bworld.Observer.new()
+    let area = bworld.Area { center: bworld.Position { x: 3 }, radius: 5, margin: 2 }
+    for x in [7i32, 8, 10, 11] {
+        let next = bworld.State { position: bworld.Position { x }, ..state }
+        if grid.update(target, next).is_none() { return 1 }
+        let _ = observer.sample(grid, area)
+        let in_reach = grid.target(area, target).is_some()
+        let entered = observer.entered().len()
+        let crossed = observer.crossed().len()
+        let exited = observer.exited().len()
+        std.sys.Stdio.write_out("x=$x enter=$entered cross=$crossed exit=$exited in_reach=$in_reach\n")?
+    }
+    0
+}

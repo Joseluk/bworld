@@ -1,0 +1,118 @@
+/// Synthetic movement, teleports, layer changes, transfers and recycled indices.
+namespace bworld_sim
+
+@derive(Copy)
+priv struct Scene {
+    slots: u32
+    observers: u32
+    ticks: u32
+    extent: u32
+    instances: u32 = 1
+    width: u32 = 64
+    radius: u32 = 96
+}
+
+@derive(Copy)
+priv struct Body { entity: bworld.Entity, state: bworld.State, live: bool = true }
+
+priv struct Camera {
+    area: bworld.Area
+    observer: bworld.Observer
+    reference: Reference
+}
+
+priv struct Simulation {
+    grid: bworld.Grid
+    bodies: Vec<Body>
+    cameras: Vec<Camera>
+    random: u32
+}
+
+// Draw from the high bits. A fixed seed and draw order reproduce the same operations.
+priv fn draw(mut seed: u32, limit: u32) -> u32 {
+    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+    ((seed.to_u64() * limit.to_u64()) >> 32).to_u32()
+}
+
+priv fn point(mut seed: u32, extent: u32) -> bworld.Position {
+    let x = draw(mut seed, 2 * extent + 1).to_i32() - extent.to_i32()
+    let y = draw(mut seed, 2 * extent + 1).to_i32() - extent.to_i32()
+    bworld.Position { x, y }
+}
+
+priv fn shift(mut seed: u32, p: bworld.Position) -> bworld.Position {
+    let d = point(mut seed, 11)
+    bworld.Position { x: p.x + d.x, y: p.y + d.y }
+}
+
+priv fn space_at(index: u32) -> bworld.Space {
+    bworld.Space { zone: index / 4, instance: index % 4 }
+}
+
+priv fn make_scene(scene: Scene, seed: u32) -> Option<Simulation> {
+    let grid = bworld.Grid.new(scene.width)?
+    let rng = seed
+    let bodies: Vec<Body> = []
+    for i in 0..scene.slots {
+        let entity = bworld.Entity.from_parts(i + 1, 1)?
+        let state = bworld.State {
+            position: point(mut rng, scene.extent)
+            space: space_at(i % scene.instances)
+            layers: 1u32 << (i % 3)
+        }
+        if !grid.insert(entity, state) { return .None }
+        bodies.push(Body { entity, state })
+    }
+    let cameras: Vec<Camera> = []
+    for i in 0..scene.observers {
+        let body = bodies[i.to_u64()]
+        let area = bworld.Area {
+            center: body.state.position
+            space: body.state.space
+            exclude: .Some(body.entity)
+            layers: if i % 3 == 0 { 3 } else { 7 }
+            radius: scene.radius
+            margin: (i % 3) * 8
+        }
+        cameras.push(Camera { area, observer: bworld.Observer.new(), reference: Reference {} })
+    }
+    .Some(Simulation { grid, bodies: move bodies, cameras: move cameras, random: rng })
+}
+
+priv fn advance(mut sim: Simulation, scene: Scene, tick: u32) -> bool {
+    for body in mut sim.bodies {
+        let id = body.entity
+        let roll = draw(mut sim.random, 1000)
+        if !body.live {
+            let .Some(new_id) = bworld.Entity.from_parts(id.index(), id.generation() + 1) else { return false }
+            body.entity = new_id
+            body.state.position = point(mut sim.random, scene.extent)
+            body.state.revision = 0
+            body.live = true
+            if !sim.grid.insert(new_id, body.state) || sim.grid.remove(id).is_some() { return false }
+        } else if roll < 10 {
+            if sim.grid.remove(id) != .Some(body.state) { return false }
+            body.live = false
+        } else if roll < 340 {
+            let from = reference_cell(body.state, scene.width.to_i32())
+            if roll < 22 {
+                body.state.space = space_at(draw(mut sim.random, scene.instances))
+                body.state.position = point(mut sim.random, scene.extent)
+            } else { body.state.position = shift(mut sim.random, body.state.position) }
+            if roll % 11 == 0 { body.state.layers = 1u32 << draw(mut sim.random, 3) }
+            if roll % 5 == 0 { body.state.revision += 1 }
+            let to = reference_cell(body.state, scene.width.to_i32())
+            let motion = sim.grid.update(id, body.state)
+            if from == to {
+                if motion != .Some(.Stayed) { return false }
+            } else if motion != .Some(.Crossed { from, to }) { return false }
+        }
+    }
+    for i in 0..sim.cameras.len() {
+        let body = sim.bodies[i]
+        let area = sim.cameras[i].area
+        let center = if tick % 11 == 0 { body.state.position } else { shift(mut sim.random, area.center) }
+        sim.cameras[i].area = bworld.Area { center, space: body.state.space, exclude: .Some(body.entity), ..area }
+    }
+    true
+}

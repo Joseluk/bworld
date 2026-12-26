@@ -1,0 +1,23 @@
+namespace bworld_sim
+
+test "mixed movement and churn agree with brute force and replay on the same seed" {
+    let scene = Scene { slots: 257, observers: 16, ticks: 60, extent: 172, instances: 5, width: 35 }
+    provide { std.sys.Clock.Fixed } {
+        let first = try { simulate(scene, 41)? } catch { Mismatch { .. } => { assert false; return } }
+        let replay = try { simulate(scene, 41)? } catch { Mismatch { .. } => { assert false; return } }
+        assert first == replay
+        assert first.entered > 0 && first.exited > 0 && first.crossed > 0 && first.scans == 0
+        for seed in [0u32, 123, std.u32.MAX] {
+            let score = try { simulate(scene, seed)? } catch { Mismatch { .. } => { assert false; return } }
+            assert score.checksum != first.checksum
+        }
+    }
+}
+
+test "dense broad scans produce the same visibility events as the reference" {
+    let scene = Scene { slots: 127, observers: 7, ticks: 32, extent: 60, width: 1 }
+    provide { std.sys.Clock.Fixed } {
+        let score = try { simulate(scene, 77)? } catch { Mismatch { .. } => { assert false; return } }
+        assert score.scans == 32 * 7 && score.crossed > 0
+    }
+}

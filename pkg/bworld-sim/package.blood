@@ -1,0 +1,8 @@
+/// A reproducible headless simulation with a linear reference.
+Package {
+    name: "bworld-sim"
+    src: "."
+    entry: "bworld_sim.main"
+    deps: [Dep { name: "bworld" }]
+    caps: [.Clock, .Stdio, .Env]
+}

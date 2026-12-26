@@ -23,7 +23,7 @@ def main():
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target, prefix="becs-") as directory:
         workspace = Path(directory)
-        shutil.copyfile(ROOT / "workspace.blood", workspace / "workspace.blood")
+        (workspace / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n', encoding="utf-8")
         for name, folder in (
             ("becs", source),
             ("bworld", ROOT / "pkg" / "bworld"),

@@ -1,0 +1,7 @@
+Package {
+    name: "interest"
+    src: "."
+    entry: "interest.main"
+    deps: [Dep { name: "bworld" }]
+    caps: [.Stdio]
+}
