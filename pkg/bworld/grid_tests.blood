@@ -1,0 +1,67 @@
+namespace bworld
+
+priv fn test_entity(index: u32) -> Entity {
+    Entity { index, generation: 1 }
+}
+
+priv fn test_state(x: i32, y: i32) -> State { State { position: Position { x, y } } }
+
+test "occupied indices cannot be replaced or removed by a different generation" {
+    assert Grid.new(0).is_none()
+    let .Some(grid) = Grid.new(10) else { assert false; return }
+    let old = test_entity(std.u32.MAX)
+    let .Some(fresh) = Entity.from_parts(old.index(), 2) else { assert false; return }
+    let state = test_state(-2, 1)
+    assert grid.insert(old, state)
+    assert !grid.insert(old, state) && !grid.insert(fresh, state)
+    assert grid.remove(fresh).is_none() && grid.state(fresh).is_none()
+    assert grid.remove(old) == .Some(state)
+    assert grid.insert(fresh, state)
+    assert grid.update(old, test_state(1, 0)).is_none()
+    assert grid.remove(old).is_none()
+    assert grid.state(fresh) == .Some(state) && grid.len() == 1
+}
+
+test "updates report every crossing including transfers between instances" {
+    let .Some(grid) = Grid.new(10) else { assert false; return }
+    let e = test_entity(1)
+    assert grid.insert(e, test_state(-1, 0))
+    assert grid.update(e, test_state(-10, 4)) == .Some(.Stayed)
+    let from = Cell { space: Space {}, x: -1, y: 0 }
+    let to = Cell { space: Space {}, x: 0, y: 0 }
+    assert grid.update(e, test_state(0, 0)) == .Some(.Crossed { from, to })
+    let other = State { position: Position {}, space: Space { instance: 1 } }
+    let next = grid.cell(other.space, other.position)
+    assert grid.update(e, other) == .Some(.Crossed { from: to, to: next })
+    let occupants: Vec<Entity> = []
+    grid.occupants_into(next, mut occupants)
+    assert occupants.len() == 1 && occupants[0] == e
+    grid.occupants_into(to, mut occupants)
+    assert occupants.is_empty() && grid.occupied_cells() == 1
+    assert grid.remove(e) == .Some(other)
+    assert grid.occupied_cells() == 0 && grid.len() == 0
+}
+
+test "swap removal repairs heads, tails and adjacent rows in the same or another cell" {
+    let .Some(grid) = Grid.new(10) else { assert false; return }
+    let count = 97u32
+    let ids: Vec<Entity> = []
+    for i in 0..count { assert grid.insert(test_entity(i + 1), test_state((i % 3).to_i32() * 10, 0)) }
+    for i in 0..count {
+        let id = (i * 43) % count + 1
+        assert grid.remove(test_entity(id)).is_some()
+        let found = 0u64
+        for x in 0..3i32 {
+            grid.occupants_into(Cell { space: Space {}, x, y: 0 }, mut ids)
+            let previous = 0u32
+            for e in ids {
+                assert e.index() > previous
+                previous = e.index()
+                assert grid.state(e) == .Some(test_state(x * 10, 0))
+                found += 1
+            }
+        }
+        assert found == (count - i - 1).to_u64()
+    }
+    assert grid.len() == 0 && grid.occupied_cells() == 0
+}

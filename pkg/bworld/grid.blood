@@ -1,0 +1,130 @@
+/// A sparse grid. Each indexed entity belongs to exactly one cell.
+namespace bworld
+
+/// The spatial projection of a live entity. Change revision when other replicated data changes.
+@derive(Copy, Eq)
+pub struct State {
+    pub position: Position
+    pub space: Space = Space {}
+    pub layers: u32 = std.u32.MAX
+    pub revision: u64 = 0
+}
+
+/// A move between spaces always crosses a cell boundary.
+@derive(Copy, Eq)
+pub enum Motion { Stayed, Crossed { from: Cell, to: Cell } }
+
+// The maps and both links count from one. Zero terminates a cell's list.
+@derive(Copy)
+priv struct Row {
+    entity: Entity
+    state: State
+    previous: u64 = 0
+    next: u64 = 0
+}
+
+/// Keep one grid per source world. The source owns entity allocation and despawning.
+pub struct Grid {
+    priv width: u32
+    priv rows: Vec<Row>
+    priv by_index: Map<u32, u64>
+    priv heads: Map<Cell, u64>
+}
+
+pub fn Grid.new(width: u32) -> Option<Grid> {
+    if width == 0 { return .None }
+    .Some(Grid { width, rows: [], by_index: Map.new(), heads: Map.new() })
+}
+
+pub fn Grid.width(grid: Grid) -> u32 { grid.width }
+pub fn Grid.len(grid: Grid) -> u64 { grid.rows.len() }
+pub fn Grid.occupied_cells(grid: Grid) -> u64 { grid.heads.len() }
+
+pub fn Grid.cell(grid: Grid, space: Space, position: Position) -> Cell {
+    cell_at(space, position, grid.width)
+}
+
+priv fn cell_of(grid: Grid, state: State) -> Cell { grid.cell(state.space, state.position) }
+
+priv fn row_of(grid: Grid, entity: Entity) -> Option<u64> {
+    let slot = grid.by_index.get_cloned(entity.index())?
+    if grid.rows[slot - 1].entity != entity { return .None }
+    .Some(slot)
+}
+
+pub fn Grid.state(grid: Grid, entity: Entity) -> Option<State> {
+    let slot = row_of(grid, entity)?
+    .Some(grid.rows[slot - 1].state)
+}
+
+priv fn link(mut grid: Grid, slot: u64, cell: Cell) {
+    let head = grid.heads.replace(cell, slot) ?? 0
+    grid.rows[slot - 1].previous = 0
+    grid.rows[slot - 1].next = head
+    if head != 0 { grid.rows[head - 1].previous = slot }
+}
+
+priv fn unlink(mut grid: Grid, slot: u64, cell: Cell) {
+    let row = grid.rows[slot - 1]
+    if row.next != 0 { grid.rows[row.next - 1].previous = row.previous }
+    if row.previous != 0 { grid.rows[row.previous - 1].next = row.next }
+    else if row.next != 0 { grid.heads.insert(cell, row.next) }
+    else { let _ = grid.heads.remove(cell) }
+}
+
+/// Refuse an occupied index, including another generation. Remove its old projection first.
+pub fn Grid.insert(mut grid: Grid, entity: Entity, state: State) -> bool {
+    if grid.by_index.contains(entity.index()) { return false }
+    let slot = grid.rows.len() + 1
+    grid.rows.push(Row { entity, state })
+    grid.by_index.insert(entity.index(), slot)
+    let cell = cell_of(grid, state)
+    link(mut grid, slot, cell)
+    true
+}
+
+/// Replace a projection, returning none for an absent or stale identity.
+pub fn Grid.update(mut grid: Grid, entity: Entity, state: State) -> Option<Motion> {
+    let slot = row_of(grid, entity)?
+    let from = cell_of(grid, grid.rows[slot - 1].state)
+    let to = cell_of(grid, state)
+    grid.rows[slot - 1].state = state
+    if from == to { return .Some(.Stayed) }
+    unlink(mut grid, slot, from)
+    link(mut grid, slot, to)
+    .Some(.Crossed { from, to })
+}
+
+/// Fill the gap with the last row, repairing the two links that used to point to it.
+pub fn Grid.remove(mut grid: Grid, entity: Entity) -> Option<State> {
+    let slot = row_of(grid, entity)?
+    let state = grid.rows[slot - 1].state
+    let cell = cell_of(grid, state)
+    unlink(mut grid, slot, cell)
+    let _ = grid.by_index.remove(entity.index())
+    let last = grid.rows.len()
+    if slot != last {
+        let row = grid.rows[last - 1]
+        if row.previous == 0 {
+            let head = cell_of(grid, row.state)
+            grid.heads.insert(head, slot)
+        } else { grid.rows[row.previous - 1].next = slot }
+        if row.next != 0 { grid.rows[row.next - 1].previous = slot }
+        grid.by_index.insert(row.entity.index(), slot)
+        grid.rows[slot - 1] = row
+    }
+    grid.rows.truncate(last - 1)
+    .Some(state)
+}
+
+/// Replace the contents of out with the members of one cell in identity order.
+pub fn Grid.occupants_into(grid: Grid, cell: Cell, mut out: Vec<Entity>) {
+    out.clear()
+    let slot = grid.heads.get(cell) ?? 0
+    while slot != 0 {
+        let row = grid.rows[slot - 1]
+        out.push(row.entity)
+        slot = row.next
+    }
+    out.sort_unstable()
+}
