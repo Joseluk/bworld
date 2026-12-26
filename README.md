@@ -33,6 +33,7 @@ blood check
 blood lint
 blood test --release
 blood run --release interest.main
+blood run --release session.main
 blood run --release bworld_sim.main -- field 41
 ```
 
@@ -49,22 +50,30 @@ let search = observer.sample(grid, area)
 Read `exited()`, `entered()`, `crossed()` and `visible()` on the observer before sampling again.
 See [identity, costs and interest rules](docs/interest.md) for integration details.
 
+The [session example](examples/session/main.blood) follows a selected target through an
+instance change. It shows what happens when the outgoing queue refuses a batch. The same
+example runs as [WebAssembly with no host imports](docs/portability.md).
+
 ## Status
 
-The API is experimental. So far the library provides a sparse integer grid, live identity
-conversion, zone and instance transfers, per-observer interest with a retention margin,
-layer filtering and strict target checks. The core works entirely in memory.
+The experimental API provides a sparse integer grid, live identity conversion,
+[group transfers between instances](docs/interest.md#moving-a-group), per-observer interest
+with a retention margin, layer filtering and strict target checks. The core works entirely
+in memory.
 
 - [Cell streaming](docs/streaming.md) merges requests across observers and proposes a
   bounded list of loads and unloads. The host applies them and commits the successful prefix.
 - [Simulation level of detail](docs/scheduling.md) selects the fastest cadence needed by
   any observer, with an optional boost for a selected target.
+- [Incremental replication](docs/replication.md) plans whole batches, commits accepted
+  changes and detects sequence gaps at the receiver. The application supplies the ordered
+  channel, such as TCP or WebSocket, and its own encoding.
 
 The [headless comparison](docs/comparison.md) checks each visible state and event against
 an independent scan of the same synthetic population. It includes a dense crowd to show
 where a grid offers little benefit. The numbers describe specific workloads.
 
-Incremental replication, movement prediction and interpolation remain future work.
+Movement prediction and interpolation remain future work.
 
 ## The family
 
@@ -92,3 +101,5 @@ security problems [privately](SECURITY.md).
 ## License
 
 [MIT](LICENSE). The bundled fonts have their [own license](assets/fonts/LICENSE).
+Applications that distribute becs should also keep its
+[license and notices](https://github.com/Joseluk/becs#license).

@@ -1,0 +1,98 @@
+/// Follow a moving target through an instance transfer, with a second entity on either side.
+namespace session
+
+@derive(Copy)
+priv struct Totals { changes: u32 = 0, batches: u32 = 0, loads: u32 = 0, unloads: u32 = 0 }
+
+priv fn deliver(mut feed: bworld.Feed, mut replica: bworld.Replica, sequence: u64, mut totals: Totals) -> bool {
+    // This example accepts an entire batch in memory. An ordered queue can take its place.
+    let changes = feed.changes()
+    if replica.apply(sequence, changes) != .Applied { return false }
+    totals.changes += changes.len().to_u32()
+    totals.batches += 1
+    feed.commit()
+}
+
+priv fn replay(budget: u32) -> Option<Totals> {
+    if budget == 0 { return .None }
+    let grid = bworld.Grid.new(16)?
+    let target = bworld.Entity.from_parts(1, 1)?
+    let other = bworld.Space { instance: 1 }
+    let position = bworld.Position { x: 10 }
+    if !grid.insert(target, bworld.State { position }) { return .None }
+    if !grid.insert(bworld.Entity.from_parts(2, 1)?, bworld.State { position }) { return .None }
+    if !grid.insert(bworld.Entity.from_parts(3, 1)?, bworld.State { position, space: other }) { return .None }
+
+    let lod = bworld.Lod.new(2, 8, 2, 4)?
+    let activity = bworld.Activity.new(lod)
+    let stream = bworld.Stream.new()
+    let observer = bworld.Observer.new()
+    let feed = bworld.Feed.new()
+    let replica = bworld.Replica.new()
+    let totals = Totals {}
+    for tick in 0..16u64 {
+        let space = if tick < 8 { bworld.Space {} } else { other }
+        let center = bworld.Position { x: tick.to_i32() * 3 - 10 }
+        let location = bworld.Position { x: center.x + 5 }
+        let _ = grid.update(target, bworld.State { position: location, space, revision: tick / 3 })?
+        let area = bworld.Area { center, space, radius: 16, margin: 2 }
+        let _ = observer.sample(grid, area)
+        let selected: Option<bworld.Entity> = if grid.target(area, target).is_some() { .Some(target) } else { .None }
+        activity.clear()
+        activity.include(observer, selected)
+        if !activity.due(target, tick) { return .None }
+
+        // The host can load at most five cells each step. Here all actions succeed.
+        if !stream.plan([grid.cell(space, center)], 1, 2, 5) { return .None }
+        for action in stream.actions() {
+            match action {
+                .Load(_) => totals.loads += 1
+                .Unload(_) => totals.unloads += 1
+            }
+        }
+        let applied = stream.actions().len()
+        if !stream.commit(applied) { return .None }
+
+        let options = bworld.Replication { tick, selected, lod, budget }
+        if feed.plan(observer, options) is .Some(sequence) {
+            if tick == 3 { feed.discard() }
+            else if !deliver(mut feed, mut replica, sequence, mut totals) { return .None }
+        }
+    }
+
+    // Stop moving and let any budget-limited changes catch up.
+    let options = bworld.Replication { tick: 16, budget }
+    while feed.plan(observer, options) is .Some(sequence) {
+        if !deliver(mut feed, mut replica, sequence, mut totals) { return .None }
+    }
+    if replica.len() != observer.visible().len() { return .None }
+    for v in observer.visible() {
+        let row = replica.find(v.entity)?
+        if row.space != v.state.space || row.position != v.state.position || row.revision != v.state.revision {
+            return .None
+        }
+    }
+    .Some(totals)
+}
+
+/// The web host can run the same session and read its change count. Zero indicates failure.
+@export("replay_session")
+pub fn replay_session(budget: u32) -> u32 {
+    let .Some(totals) = replay(budget) else { return 0 }
+    totals.changes
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(totals) = replay(2) else { return 1 }
+    std.sys.Stdio.write_out("batches=${totals.batches} changes=${totals.changes} loads=${totals.loads} unloads=${totals.unloads}\n")?
+    0
+}
+
+test "an ordered queue converges through transfer and backpressure" {
+    assert replay(0).is_none()
+    for budget in [1u32, 2, std.u32.MAX] {
+        let .Some(totals) = replay(budget) else { assert false; return }
+        assert totals.loads > 0 && totals.unloads > 0
+        assert totals.batches > 0 && totals.changes >= totals.batches
+    }
+}

@@ -1,0 +1,9 @@
+/// A native example with a single optional entry point for WebAssembly hosts.
+Package {
+    name: "session"
+    src: "."
+    entry: "session.main"
+    deps: [Dep { name: "bworld" }]
+    caps: [.Stdio]
+    ffi: Ffi { symbols: ["replay_session"] }
+}

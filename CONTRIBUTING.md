@@ -12,6 +12,10 @@ blood test --release      # while you work
 blood check && blood lint # before you commit
 ```
 
+See [the reproducible comparison](docs/comparison.md) for the four synthetic scenes,
+[host boundaries](docs/portability.md) for the WebAssembly check and
+[using becs](docs/interest.md#using-becs) for the optional cross-project tests.
+
 On Linux, Blood links with Clang 16 or later: `sudo apt install clang lld` on Debian and Ubuntu. On Windows it needs
 Clang and the Visual Studio Build Tools, as [its guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md#install-it) says.
 
