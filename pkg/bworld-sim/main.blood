@@ -61,17 +61,17 @@ priv fn workload(name: str) -> Option<Scene> {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: bworld-sim [field|crowd|instances|sparse] [seed as u32]")
+    std.sys.Stdio.eprintln("usage: bworld-sim [field|crowd|instances|sparse] [seed as u32] [--records]")
     2
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() > 2 { return usage() }
+    if args.len() > 3 || (args.len() == 3 && args[2] != "--records") { return usage() }
     let name = args.get(0) ?? "field"
     let .Some(scene) = workload(name) else { return usage() }
     let seed = 41u32
-    if args.len() == 2 {
+    if args.len() >= 2 {
         seed = try { std.num.parse_u32(args[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return usage() }
     }
     let score = try { simulate(scene, seed)? } catch {
@@ -86,5 +86,16 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { 
     std.sys.Stdio.write_out("matched=$queries probes=${score.probes} candidates=${score.candidates} scans=${score.scans} reference_slots=$checks\n")?
     std.sys.Stdio.write_out("visible=${score.visible} entered=${score.entered} exited=${score.exited} crossed=${score.crossed} checksum=${score.checksum}\n")?
     std.sys.Stdio.write_out("grid_ns=${score.grid_ns} scan_ns=${score.scan_ns}\n")?
+    if args.len() == 3 {
+        let counts = try { compare_records(scene, seed)? } catch {
+            Mismatch { tick, camera, operation } => {
+                std.sys.Stdio.eprintln("$name seed=$seed tick=$tick camera=$camera mismatch=$operation")
+                return 1
+            }
+        }
+        if counts.snapshots != score.visible { return 1 }
+        std.sys.Stdio.write_out("snapshots=${counts.snapshots} incremental=${counts.incremental} scheduled=${counts.scheduled}\n")?
+        std.sys.Stdio.write_out("lagged=${counts.lagged} active=${counts.active} due=${counts.due}\n")?
+    }
     0
 }

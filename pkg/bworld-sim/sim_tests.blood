@@ -21,3 +21,11 @@ test "dense broad scans produce the same visibility events as the reference" {
         assert score.scans == 32 * 7 && score.crossed > 0
     }
 }
+
+test "delivery policies preserve visibility and scheduled updates catch up" {
+    let scene = Scene { slots: 173, observers: 11, ticks: 32, extent: 96, instances: 2 }
+    let a = try { compare_records(scene, 41)? } catch { Mismatch { .. } => { assert false; return } }
+    let b = try { compare_records(scene, 41)? } catch { Mismatch { .. } => { assert false; return } }
+    assert a == b && a.snapshots > 0 && a.incremental > 0 && a.scheduled > 0
+    assert a.lagged > 0 && a.active > a.due && a.due > 0
+}

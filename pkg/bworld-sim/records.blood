@@ -1,0 +1,91 @@
+/// Count logical records for the same observations under three delivery policies.
+namespace bworld_sim
+
+@derive(Copy, Eq)
+priv struct Counts {
+    snapshots: u64 = 0
+    incremental: u64 = 0
+    scheduled: u64 = 0
+    lagged: u64 = 0
+    active: u64 = 0
+    due: u64 = 0
+}
+
+priv struct Mirror { feed: bworld.Feed, replica: bworld.Replica }
+
+priv fn mirror() -> Mirror { Mirror { feed: bworld.Feed.new(), replica: bworld.Replica.new() } }
+
+priv fn send_changes(mut m: Mirror, o: bworld.Observer, options: bworld.Replication) -> Option<u64> {
+    let .Some(seq) = m.feed.plan(o, options) else { return .Some(0) }
+    let count = m.feed.changes().len()
+    if m.replica.apply(seq, m.feed.changes()) != .Applied || !m.feed.commit() { return .None }
+    .Some(count)
+}
+
+priv fn expected_detail(v: bworld.Visible, area: bworld.Area, selected: Option<bworld.Entity>) -> bworld.Detail {
+    let dx = (v.state.position.x - area.center.x).to_i64()
+    let dy = (v.state.position.y - area.center.y).to_i64()
+    let distance = dx * dx + dy * dy
+    let r = area.radius.to_i64()
+    if distance <= 24 * 24 || (selected == .Some(v.entity) && distance <= r * r) { return .Full }
+    if distance <= 60 * 60 { .Reduced } else { .Distant }
+}
+
+priv fn compare_mirrors(
+    full: bworld.Replica, limited: bworld.Replica, camera: Camera, options: bworld.Replication, mut counts: Counts
+) -> bool {
+    let visible = camera.observer.visible()
+    if full.len() != visible.len() || limited.len() != visible.len() { return false }
+    for v in visible {
+        let .Some(a) = full.find(v.entity) else { return false }
+        let .Some(b) = limited.find(v.entity) else { return false }
+        if a.space != v.state.space || a.position != v.state.position || a.revision != v.state.revision || a.detail != .Full {
+            return false
+        }
+        let detail = expected_detail(v, camera.area, options.selected)
+        if b.space != v.state.space || b.detail != detail { return false }
+        if b.position != v.state.position || b.revision != v.state.revision {
+            if options.lod.due(v.entity, detail, options.tick) { return false }
+            counts.lagged += 1
+        }
+    }
+    true
+}
+
+priv fn compare_records(scene: Scene, seed: u32) -> Counts fails { Mismatch } {
+    let .Some(sim) = make_scene(scene, seed) else { fail Mismatch { tick: 0, camera: 0, operation: "setup" } }
+    let .Some(lod) = bworld.Lod.new(24, 60, 2, 8) else { fail Mismatch { tick: 0, camera: 0, operation: "levels" } }
+    let activity = bworld.Activity.new(lod)
+    let full = [mirror() for _ in 0..scene.observers]
+    let limited = [mirror() for _ in 0..scene.observers]
+    let counts = Counts {}
+    for tick in 0..scene.ticks {
+        if tick > 0 && !advance(mut sim, scene, tick) { fail Mismatch { tick, camera: 0, operation: "update" } }
+        activity.clear()
+        for i in 0..sim.cameras.len() {
+            let area = sim.cameras[i].area
+            let _ = sim.cameras[i].observer.sample(sim.grid, area)
+            let o = sim.cameras[i].observer
+            let selected: Option<bworld.Entity> = if o.visible().is_empty() { .None } else { .Some(o.visible()[0].entity) }
+            let options = bworld.Replication { tick: tick.to_u64(), lod, selected }
+            activity.include(o, selected)
+            counts.snapshots += o.visible().len()
+            let .Some(n) = send_changes(mut full[i], o, bworld.Replication { tick: tick.to_u64() }) else {
+                fail Mismatch { tick, camera: i, operation: "incremental delivery" }
+            }
+            let .Some(m) = send_changes(mut limited[i], o, options) else {
+                fail Mismatch { tick, camera: i, operation: "scheduled delivery" }
+            }
+            counts.incremental += n
+            counts.scheduled += m
+            if !compare_mirrors(full[i].replica, limited[i].replica, sim.cameras[i], options, mut counts) {
+                fail Mismatch { tick, camera: i, operation: "replica state" }
+            }
+        }
+        counts.active += activity.len()
+        for body in sim.bodies {
+            if body.live && activity.due(body.entity, tick.to_u64()) { counts.due += 1 }
+        }
+    }
+    counts
+}
