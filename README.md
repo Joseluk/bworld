@@ -55,12 +55,16 @@ The API is experimental. So far the library provides a sparse integer grid, live
 conversion, zone and instance transfers, per-observer interest with a retention margin,
 layer filtering and strict target checks. The core works entirely in memory.
 
+- [Cell streaming](docs/streaming.md) merges requests across observers and proposes a
+  bounded list of loads and unloads. The host applies them and commits the successful prefix.
+- [Simulation level of detail](docs/scheduling.md) selects the fastest cadence needed by
+  any observer, with an optional boost for a selected target.
+
 The [headless comparison](docs/comparison.md) checks each visible state and event against
 an independent scan of the same synthetic population. It includes a dense crowd to show
 where a grid offers little benefit. The numbers describe specific workloads.
 
-Next are incremental replication, streaming and distance-based scheduling. Movement
-prediction and interpolation remain future work.
+Incremental replication, movement prediction and interpolation remain future work.
 
 ## The family
 

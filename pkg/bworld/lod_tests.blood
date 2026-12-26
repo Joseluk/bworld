@@ -1,0 +1,68 @@
+namespace bworld
+
+test "LOD bands and periods are ordered and never divide by zero" {
+    assert Lod.new(2, 1, 1, 2).is_none()
+    assert Lod.new(1, 2, 0, 0).is_none()
+    assert Lod.new(1, 2, 5, 4).is_none()
+    let .Some(lod) = Lod.new(1, 2, 4, std.u32.MAX) else { assert false; return }
+    assert lod.period(.Full) == 1 && lod.period(.Reduced) == 4 && lod.period(.Distant) == std.u32.MAX
+    assert lod.due(test_entity(std.u32.MAX), .Distant, std.u64.MAX)
+    for i in 1..13u32 {
+        let e = test_entity(i)
+        let count = 0u32
+        for tick in 0..12u64 {
+            assert Lod.uniform().due(e, .Full, tick)
+            if lod.due(e, .Reduced, tick) { count += 1 }
+        }
+        assert count == 3 && lod.due(e, .Reduced, i.to_u64())
+    }
+}
+
+test "each entity gets the closest requested level regardless of observer order" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let .Some(lod) = Lod.new(3, 8, 2, 4) else { assert false; return }
+    let a = Observer.new()
+    let b = Observer.new()
+    let area = Area { center: Position {}, radius: 12 }
+    let e = test_entity(1)
+    let f = test_entity(2)
+    let g = test_entity(3)
+    assert grid.insert(e, test_state(3, 0))
+    assert grid.insert(f, test_state(8, 0))
+    assert grid.insert(g, test_state(12, 0))
+    let _ = a.sample(grid, area)
+    let _ = b.sample(grid, Area { center: Position { x: 9 }, ..area })
+    let step = Activity.new(lod)
+    step.include(a, .None)
+    assert step.detail(e) == .Some(.Full) && step.detail(f) == .Some(.Reduced)
+    assert step.detail(g) == .Some(.Distant) && !step.due(g, 0) && step.due(g, 3)
+    step.include(b, .None)
+    assert step.len() == 3 && step.due(g, 0)
+    step.clear()
+    assert !step.due(e, 1) && step.detail(g).is_none()
+    step.include(b, .None)
+    step.include(a, .None)
+    assert step.detail(e) == .Some(.Full) && step.detail(f) == .Some(.Full) && step.detail(g) == .Some(.Full)
+}
+
+test "selection promotes a member in strict range and cannot make an entity visible" {
+    let .Some(grid) = Grid.new(8) else { assert false; return }
+    let .Some(lod) = Lod.new(0, 1, 2, 4) else { assert false; return }
+    let step = Activity.new(lod)
+    let o = Observer.new()
+    let area = Area { center: Position {}, radius: 10, margin: 4 }
+    let e = test_entity(1)
+    let other = test_entity(2)
+    assert grid.insert(e, test_state(10, 0))
+    assert grid.insert(other, test_state(11, 0))
+    let _ = o.sample(grid, area)
+    step.include(o, .Some(other))
+    assert step.detail(other).is_none() && step.detail(e) == .Some(.Distant)
+    step.include(o, .Some(e))
+    assert step.detail(e) == .Some(.Full)
+    step.clear()
+    assert grid.update(e, test_state(12, 0)).is_some()
+    let _ = o.sample(grid, area)
+    step.include(o, .Some(e))
+    assert step.detail(e) == .Some(.Distant)
+}

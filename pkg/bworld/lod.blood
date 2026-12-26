@@ -1,0 +1,81 @@
+/// Tick scheduling for one recipient or the combined interest of several observers.
+namespace bworld
+
+/// The most detailed level comes first.
+@derive(Copy, Eq, Ord)
+pub enum Detail { Full, Reduced, Distant }
+
+/// Closed radii in position units and positive periods in host ticks.
+@derive(Copy)
+pub struct Lod {
+    priv full: u32
+    priv reduced: u32
+    priv reduced_period: u32
+    priv distant_period: u32
+}
+
+pub fn Lod.new(full: u32, reduced: u32, reduced_period: u32, distant_period: u32) -> Option<Lod> {
+    if full > reduced || reduced_period == 0 || reduced_period > distant_period { return .None }
+    .Some(Lod { full, reduced, reduced_period, distant_period })
+}
+
+/// Every visible member receives full detail at every tick.
+pub fn Lod.uniform() -> Lod {
+    Lod { full: std.u32.MAX, reduced: std.u32.MAX, reduced_period: 1, distant_period: 1 }
+}
+
+pub fn Lod.period(lod: Lod, detail: Detail) -> u32 {
+    match detail {
+        .Full => 1
+        .Reduced => lod.reduced_period
+        .Distant => lod.distant_period
+    }
+}
+
+/// Stagger neighboring indices across the period, independent of observer and insertion order.
+pub fn Lod.due(lod: Lod, entity: Entity, detail: Detail, tick: u64) -> bool {
+    let period = lod.period(detail).to_u64()
+    tick % period == entity.index().to_u64() % period
+}
+
+priv fn is_selected(v: Visible, area: Area, selected: Option<Entity>) -> bool {
+    selected == .Some(v.entity) && v.state.position.within(area.center, area.radius)
+}
+
+priv fn detail_for(lod: Lod, v: Visible, area: Area, selected: Option<Entity>) -> Detail {
+    if is_selected(v, area, selected) || v.state.position.within(area.center, lod.full) { return .Full }
+    if v.state.position.within(area.center, lod.reduced) { .Reduced } else { .Distant }
+}
+
+/// Collect the highest detail needed by any observer during one simulation step.
+pub struct Activity {
+    priv lod: Lod
+    priv levels: Map<Entity, Detail>
+}
+
+pub fn Activity.new(lod: Lod) -> Activity { Activity { lod, levels: Map.new() } }
+
+/// Start a fresh step. Visibility and selection must be provided again.
+pub fn Activity.clear(mut activity: Activity) { activity.levels.clear() }
+
+pub fn Activity.include(mut activity: Activity, observer: Observer, selected: Option<Entity>) {
+    for v in observer.visible() {
+        let detail = detail_for(activity.lod, v, observer.area, selected)
+        if activity.levels.get_cloned(v.entity) is .Some(previous) {
+            if previous <= detail { continue }
+        }
+        activity.levels.insert(v.entity, detail)
+    }
+}
+
+pub fn Activity.len(activity: Activity) -> u64 { activity.levels.len() }
+
+/// An unseen entity has no scheduled work here. The application can still step it independently.
+pub fn Activity.detail(activity: Activity, entity: Entity) -> Option<Detail> {
+    activity.levels.get_cloned(entity)
+}
+
+pub fn Activity.due(activity: Activity, entity: Entity, tick: u64) -> bool {
+    let .Some(detail) = activity.detail(entity) else { return false }
+    activity.lod.due(entity, detail, tick)
+}

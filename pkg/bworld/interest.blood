@@ -36,6 +36,7 @@ pub struct Search { pub probes: u64, pub candidates: u64, pub full_scan: bool }
 
 /// One persistent history per observer. Returned slices last until the next sample.
 pub struct Observer {
+    priv area: Area
     priv current: Vec<Visible>
     priv scratch: Vec<Visible>
     priv entered: Vec<Entity>
@@ -43,7 +44,9 @@ pub struct Observer {
     priv crossed: Vec<Crossing>
 }
 
-pub fn Observer.new() -> Observer { Observer { current: [], scratch: [], entered: [], exited: [], crossed: [] } }
+pub fn Observer.new() -> Observer {
+    Observer { area: Area { center: Position {}, radius: 0 }, current: [], scratch: [], entered: [], exited: [], crossed: [] }
+}
 
 pub fn Observer.visible(o: Observer) -> [Visible] { o.current.view_of() }
 pub fn Observer.entered(o: Observer) -> [Entity] { o.entered.view_of() }
@@ -98,6 +101,7 @@ priv fn gather(grid: Grid, area: Area, mut out: Vec<Visible>) -> Search {
 /// Replace the sample and all three event lists. Every list is in ascending identity order.
 /// Process exits before entries when changing spaces or reusing an index.
 pub fn Observer.sample(mut o: Observer, grid: Grid, area: Area) -> Search {
+    o.area = area
     o.entered.clear()
     o.exited.clear()
     o.crossed.clear()
