@@ -177,3 +177,59 @@ test "a distant change survives a missed phase and an unsent batch" {
     let .Some(row) = r.find(e) else { assert false; return }
     assert row.position.x == 8
 }
+
+test "alternating selection cannot hide the next entry from a one-change stream" {
+    let .Some(grid) = Grid.new(8) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let r = Replica.new()
+    let first = test_entity(1)
+    let second = test_entity(2)
+    let area = Area { center: Position {}, radius: 5 }
+    assert grid.insert(first, test_state(1, 0)) && grid.insert(second, test_state(2, 0))
+    for tick in 0..6u64 {
+        assert grid.update(first, State { revision: tick, ..test_state(1, 0) }).is_some()
+        let _ = o.sample(grid, area)
+        let target = if tick % 2 == 0 { first } else { second }
+        let options = Replication { tick, selected: .Some(target), budget: 1 }
+        assert feed.plan(o, options) == .Some(tick + 1)
+        let change = feed.changes()[0]
+        feed.discard()
+        assert feed.plan(o, options) == .Some(tick + 1) && feed.changes().eq([change])
+        deliver(mut feed, mut r)
+        if tick == 1 { assert r.find(second).is_some() }
+    }
+    assert r.len() == 2
+    let .Some(last) = r.find(first) else { assert false; return }
+    assert last.revision == 5
+}
+
+test "one-change exits can drain a crowd, discard proposals and reuse an index" {
+    let .Some(grid) = Grid.new(8) else { assert false; return }
+    let o = Observer.new()
+    let feed = Feed.new()
+    let r = Replica.new()
+    let area = Area { center: Position {}, radius: 0 }
+    for i in 1..=1024u32 { assert grid.insert(test_entity(i), test_state(0, 0)) }
+    let _ = o.sample(grid, area)
+    assert feed.plan(o, Replication { tick: 0 }) == .Some(1)
+    deliver(mut feed, mut r)
+    let _ = o.sample(grid, Area { layers: 0, ..area })
+    let options = Replication { tick: 1, budget: 1 }
+    for left in 0..1024u64 {
+        assert feed.plan(o, options) == .Some(2 + left)
+        let .Exit(e) = feed.changes()[0] else { assert false; return }
+        feed.discard()
+        assert feed.plan(o, options).is_some() && feed.changes().eq([Change.Exit(e)])
+        deliver(mut feed, mut r)
+        assert r.find(e).is_none() && r.len() == 1023 - left
+    }
+    assert feed.plan(o, options).is_none()
+    let .Some(replacement) = Entity.from_parts(1, 2) else { assert false; return }
+    assert grid.remove(test_entity(1)).is_some()
+    assert grid.insert(replacement, test_state(1, 0))
+    let _ = o.sample(grid, Area { center: Position { x: 1 }, ..area })
+    assert feed.plan(o, options).is_some()
+    deliver(mut feed, mut r)
+    assert r.len() == 1 && r.find(replacement).is_some()
+}

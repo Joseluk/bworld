@@ -1,0 +1,80 @@
+/// An in-memory delivery test with queue pressure, delayed consumption, duplicates and a restart.
+namespace bworld_sim
+
+priv struct Batch { sequence: u64, changes: Vec<bworld.Change> }
+
+priv struct Recipient {
+    feed: bworld.Feed
+    replica: bworld.Replica
+    queued: Vec<Batch>
+}
+
+priv fn recipient() -> Recipient {
+    Recipient { feed: bworld.Feed.new(), replica: bworld.Replica.new(), queued: [] }
+}
+
+priv fn flush(mut r: Recipient) {
+    if r.queued.len() > 1 {
+        let late = r.queued[1]
+        assert r.replica.apply(late.sequence, late.changes) == .Gap
+    }
+    for batch in r.queued {
+        assert r.replica.apply(batch.sequence, batch.changes) == .Applied
+        assert r.replica.apply(batch.sequence, batch.changes) == .Stale
+    }
+    r.queued.clear()
+    assert r.feed.sequence() == r.replica.sequence()
+}
+
+priv fn converge(mut r: Recipient, o: bworld.Observer, slots: u32) {
+    flush(mut r)
+    // Freeze the source, remove throttling and drain a deliberately small budget.
+    let options = bworld.Replication { tick: 1000, budget: 5 }
+    let count = 0u64
+    while r.feed.plan(o, options) is .Some(sequence) {
+        count += r.feed.changes().len()
+        assert count <= 2 * slots.to_u64()
+        assert r.replica.apply(sequence, r.feed.changes()) == .Applied && r.feed.commit()
+    }
+    assert r.replica.len() == o.visible().len()
+    for v in o.visible() {
+        let .Some(s) = r.replica.find(v.entity) else { assert false; return }
+        assert s.position == v.state.position && s.space == v.state.space
+        assert s.detail == .Full && s.revision == v.state.revision
+    }
+}
+
+test "independent recipients converge after congestion, transfers, recycling and reconnect" {
+    let scene = Scene { slots: 173, observers: 5, ticks: 120, extent: 40, width: 17, radius: 48, instances: 2 }
+    let .Some(sim) = make_scene(scene, 257) else { assert false; return }
+    let .Some(lod) = bworld.Lod.new(12, 24, 3, 7) else { assert false; return }
+    let recipients = [recipient() for _ in 0..scene.observers]
+    let refused = 0u64
+    let delivered = 0u64
+    for tick in 0..scene.ticks {
+        assert advance(mut sim, scene, tick)
+        for i in 0..recipients.len() {
+            if tick == 70 && i == 2 { recipients[i] = recipient() }
+            let area = sim.cameras[i].area
+            let _ = sim.cameras[i].observer.sample(sim.grid, area)
+            let observer = sim.cameras[i].observer
+            let target = sim.bodies[(tick.to_u64() + i) % sim.bodies.len()].entity
+            let options = bworld.Replication { tick: tick.to_u64(), budget: 1 + tick % 7, selected: .Some(target), lod }
+            if recipients[i].feed.plan(observer, options) is .Some(sequence) {
+                let changes = recipients[i].feed.changes()
+                assert !changes.is_empty() && changes.len() <= options.budget.to_u64()
+                if (tick.to_u64() + i) % 4 == 0 {
+                    recipients[i].feed.discard()
+                    refused += 1
+                } else {
+                    recipients[i].queued.push(Batch { sequence, changes: changes.to_vec() })
+                    assert recipients[i].feed.commit()
+                    delivered += 1
+                }
+            }
+            if (tick.to_u64() + i) % 6 == 0 { flush(mut recipients[i]) }
+        }
+    }
+    assert refused > 0 && delivered > refused
+    for i in 0..recipients.len() { converge(mut recipients[i], sim.cameras[i].observer, scene.slots) }
+}

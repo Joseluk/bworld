@@ -10,9 +10,9 @@ pub struct Replication {
     pub selected: Option<Entity> = .None
 }
 
-// With one slot left, alternate between a changing target and the ordinary rotation.
+// Only a committed change advances either rotation. Remember the identity that took the priority slot.
 @derive(Copy)
-priv struct Rotation { after: u32 = 0, target_last: bool = false }
+priv struct Rotation { after: u32 = 0, priority: Option<Entity> = .None, exit_start: u64 = 0 }
 
 @derive(Copy)
 priv struct Sent { value: Snapshot, tick: u64 }
@@ -74,27 +74,43 @@ priv fn first_after(visible: [Visible], after: u32) -> u64 {
     low
 }
 
-priv fn propose(mut feed: Feed, o: Observer, options: Replication) {
-    let limit = options.budget.to_u64()
-    // An exit must precede reuse of an index or entry to a new space, even with a small budget.
-    for sent in feed.confirmed.values_view() {
-        let row = sent.value
+// Stop at the budget. Draining a completely empty view examines each departed row only once.
+priv fn exits(mut feed: Feed, o: Observer, limit: u64) {
+    let rows = feed.confirmed.values_view()
+    let start = if feed.rotation.exit_start < rows.len() { feed.rotation.exit_start } else { 0 }
+    feed.next.exit_start = 0
+    for i in 0..rows.len() {
+        let slot = (start + i) % rows.len()
+        let row = rows[slot].value
         if o.find(row.entity) is .Some(v) {
             if row.space == v.state.space { continue }
         }
         feed.batch.push(.Exit(row.entity))
+        if feed.batch.len() == limit {
+            feed.next.exit_start = slot
+            break
+        }
     }
     feed.batch.sort_unstable_by { a, b => a.entity().cmp(b.entity()) }
-    if feed.batch.len() >= limit {
-        feed.batch.truncate(limit)
-        return
-    }
+}
 
-    let target = target_change(feed.confirmed, o, options)
-    let target_first = limit - feed.batch.len() > 1 || !feed.rotation.target_last
-    if target_first && target is .Some(change) {
-        feed.batch.push(change)
-        feed.next.target_last = true
+priv fn propose(mut feed: Feed, o: Observer, options: Replication) {
+    let limit = options.budget.to_u64()
+    // Retire indices before any reuse or transfer, even across several batches.
+    exits(mut feed, o, limit)
+    if feed.batch.len() == limit { return }
+
+    // When only one slot remains, give other members a turn after a priority send.
+    // A newly selected target participates in that turn just like any other member.
+    let ordinary_turn = limit - feed.batch.len() == 1 && feed.rotation.priority.is_some()
+    let skip = feed.rotation.priority
+    if !ordinary_turn {
+        skip = .None
+        if target_change(feed.confirmed, o, options) is .Some(change) {
+            feed.batch.push(change)
+            skip = .Some(change.entity())
+            feed.next.priority = skip
+        }
     }
 
     let visible = o.visible()
@@ -102,16 +118,18 @@ priv fn propose(mut feed: Feed, o: Observer, options: Replication) {
     for i in 0..visible.len() {
         if feed.batch.len() == limit { break }
         let v = visible[(start + i) % visible.len()]
-        if target.is_some() && options.selected == .Some(v.entity) { continue }
+        if skip == .Some(v.entity) { continue }
         if delta(feed.confirmed, v, o.area, options) is .Some(change) {
             feed.batch.push(change)
             feed.next.after = v.entity.index()
-            feed.next.target_last = false
+            feed.next.priority = .None
         }
     }
-    if !target_first && feed.batch.len() < limit && target is .Some(change) {
-        feed.batch.push(change)
-        feed.next.target_last = true
+    // A lone target can still use the entire stream.
+    if ordinary_turn && feed.batch.len() < limit && skip is .Some(entity) {
+        if o.find(entity) is .Some(v) {
+            if delta(feed.confirmed, v, o.area, options) is .Some(change) { feed.batch.push(change) }
+        }
     }
 }
 
