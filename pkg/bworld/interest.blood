@@ -1,0 +1,140 @@
+/// An exact area of interest and its changes between two samples.
+namespace bworld
+
+/// An entity needs a layer in common with the observer. The optional margin only retains previous members.
+@derive(Copy, Eq)
+pub struct Area {
+    pub center: Position
+    pub radius: u32
+    pub space: Space = Space {}
+    pub layers: u32 = std.u32.MAX
+    pub exclude: Option<Entity> = .None
+    pub margin: u32 = 0
+}
+
+priv fn matches(area: Area, entity: Entity, state: State, radius: u32) -> bool {
+    state.space == area.space && state.layers & area.layers != 0 && area.exclude != .Some(entity) &&
+        state.position.within(area.center, radius)
+}
+
+/// Test a selected target against the current grid and the strict range, even between observer samples.
+pub fn Grid.target(grid: Grid, area: Area, entity: Entity) -> Option<State> {
+    let state = grid.state(entity)?
+    if !matches(area, entity, state, area.radius) { return .None }
+    .Some(state)
+}
+
+@derive(Copy, Eq)
+pub struct Visible { pub entity: Entity, pub state: State, pub cell: Cell }
+
+@derive(Copy, Eq)
+pub struct Crossing { pub entity: Entity, pub from: Cell, pub to: Cell }
+
+/// Work done by one sample. A scan visits each row once instead of probing a large empty rectangle.
+@derive(Copy, Eq)
+pub struct Search { pub probes: u64, pub candidates: u64, pub full_scan: bool }
+
+/// One persistent history per observer. Returned slices last until the next sample.
+pub struct Observer {
+    priv current: Vec<Visible>
+    priv scratch: Vec<Visible>
+    priv entered: Vec<Entity>
+    priv exited: Vec<Entity>
+    priv crossed: Vec<Crossing>
+}
+
+pub fn Observer.new() -> Observer { Observer { current: [], scratch: [], entered: [], exited: [], crossed: [] } }
+
+pub fn Observer.visible(o: Observer) -> [Visible] { o.current.view_of() }
+pub fn Observer.entered(o: Observer) -> [Entity] { o.entered.view_of() }
+pub fn Observer.exited(o: Observer) -> [Entity] { o.exited.view_of() }
+pub fn Observer.crossed(o: Observer) -> [Crossing] { o.crossed.view_of() }
+
+/// Find a member of the last sample, which may have changed since that sample.
+pub fn Observer.find(o: Observer, entity: Entity) -> Option<Visible> {
+    let i = (try std.slice.binary_search_by(o.current, { v => v.entity.cmp(entity) })).ok()?
+    .Some(o.current[i])
+}
+
+priv fn offset(center: Position, delta: i64) -> Position {
+    let x = std.num.clamp(center.x.to_i64() + delta, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    let y = std.num.clamp(center.y.to_i64() + delta, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    Position { x: x.to_i32(), y: y.to_i32() }
+}
+
+priv fn gather(grid: Grid, area: Area, mut out: Vec<Visible>) -> Search {
+    let radius = area.radius.saturating_add(area.margin)
+    let low = grid.cell(area.space, offset(area.center, -radius.to_i64()))
+    let high = grid.cell(area.space, offset(area.center, radius.to_i64()))
+    let width = (high.x.to_i64() - low.x.to_i64() + 1).to_u64()
+    let height = (high.y.to_i64() - low.y.to_i64() + 1).to_u64()
+    // The full plane has 2^64 unit cells. Compare before multiplying.
+    if width > grid.len() / height {
+        for row in grid.rows {
+            if matches(area, row.entity, row.state, radius) {
+                out.push(Visible { entity: row.entity, state: row.state, cell: cell_of(grid, row.state) })
+            }
+        }
+        return Search { probes: 0, candidates: grid.len(), full_scan: true }
+    }
+    let candidates = 0u64
+    for y in low.y.to_i64()..=high.y.to_i64() {
+        for x in low.x.to_i64()..=high.x.to_i64() {
+            let cell = Cell { space: area.space, x: x.to_i32(), y: y.to_i32() }
+            let slot = grid.heads.get(cell) ?? 0
+            while slot != 0 {
+                let row = grid.rows[slot - 1]
+                if matches(area, row.entity, row.state, radius) {
+                    out.push(Visible { entity: row.entity, state: row.state, cell })
+                }
+                candidates += 1
+                slot = row.next
+            }
+        }
+    }
+    Search { probes: width * height, candidates, full_scan: false }
+}
+
+/// Replace the sample and all three event lists. Every list is in ascending identity order.
+/// Process exits before entries when changing spaces or reusing an index.
+pub fn Observer.sample(mut o: Observer, grid: Grid, area: Area) -> Search {
+    o.entered.clear()
+    o.exited.clear()
+    o.crossed.clear()
+    o.scratch.clear()
+    let search = gather(grid, area, mut o.scratch)
+    o.scratch.sort_unstable_by { a, b => a.entity.cmp(b.entity) }
+
+    // Merge the two sorted sets. Only prior members of this space may remain in the outer band.
+    let old = 0u64
+    let kept = 0u64
+    for i in 0..o.scratch.len() {
+        let v = o.scratch[i]
+        while old < o.current.len() && o.current[old].entity < v.entity {
+            o.exited.push(o.current[old].entity)
+            old += 1
+        }
+        let retained = false
+        if old < o.current.len() && o.current[old].entity == v.entity {
+            let before = o.current[old]
+            old += 1
+            if before.state.space == v.state.space {
+                retained = true
+                if before.cell != v.cell { o.crossed.push(Crossing { entity: v.entity, from: before.cell, to: v.cell }) }
+            } else { o.exited.push(v.entity) }
+        }
+        if !retained {
+            if area.margin != 0 && !v.state.position.within(area.center, area.radius) { continue }
+            o.entered.push(v.entity)
+        }
+        if kept != i { o.scratch[kept] = v }
+        kept += 1
+    }
+    while old < o.current.len() {
+        o.exited.push(o.current[old].entity)
+        old += 1
+    }
+    o.scratch.truncate(kept)
+    std.mem.swap(mut o.current, mut o.scratch)
+    search
+}

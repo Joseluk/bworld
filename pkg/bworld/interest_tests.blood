@@ -1,0 +1,123 @@
+namespace bworld
+
+test "a stationary observer sees entry, a move in place, a crossing and a removal" {
+    let .Some(grid) = Grid.new(4) else { assert false; return }
+    let area = Area { center: Position {}, radius: 5 }
+    let o = Observer.new()
+    let e = test_entity(1)
+    let _ = o.sample(grid, area)
+    assert o.visible().is_empty() && o.exited().is_empty()
+    assert grid.insert(e, test_state(3, 4))
+    let _ = o.sample(grid, area)
+    assert o.entered().len() == 1 && o.entered()[0] == e && o.exited().is_empty()
+    assert o.find(e).is_some()
+    assert grid.update(e, test_state(0, 4)) == .Some(.Stayed)
+    let _ = o.sample(grid, area)
+    assert o.entered().is_empty() && o.exited().is_empty() && o.crossed().is_empty()
+    assert o.visible()[0].state == test_state(0, 4)
+    assert grid.update(e, test_state(-1, 3)).is_some()
+    let _ = o.sample(grid, area)
+    let from = Cell { space: Space {}, x: 0, y: 1 }
+    let to = Cell { space: Space {}, x: -1, y: 0 }
+    assert o.crossed().len() == 1 && o.crossed()[0] == (Crossing { entity: e, from, to })
+    assert grid.remove(e).is_some()
+    let _ = o.sample(grid, area)
+    assert o.exited().len() == 1 && o.exited()[0] == e && o.crossed().is_empty()
+    assert o.find(e).is_none()
+    let _ = o.sample(grid, area)
+    assert o.exited().is_empty()
+}
+
+test "the retention band belongs to one observer and never extends target range" {
+    let .Some(grid) = Grid.new(10) else { assert false; return }
+    let e = test_entity(1)
+    let area = Area { center: Position {}, radius: 3, margin: 2, layers: 2 }
+    let first = Observer.new()
+    let second = Observer.new()
+    assert grid.insert(e, test_state(3, 0))
+    let _ = first.sample(grid, area)
+    assert grid.target(area, e).is_some()
+    assert grid.update(e, test_state(5, 0)).is_some()
+    assert first.find(e).is_some() && grid.target(area, e).is_none()
+    let _ = first.sample(grid, area)
+    let _ = second.sample(grid, area)
+    assert first.visible().len() == 1 && second.visible().is_empty()
+    assert grid.update(e, test_state(6, 0)).is_some()
+    let _ = first.sample(grid, area)
+    assert first.exited().len() == 1 && first.visible().is_empty()
+    let hidden = State { position: Position {}, layers: 1 }
+    assert grid.update(e, hidden).is_some()
+    let _ = first.sample(grid, area)
+    assert first.visible().is_empty() && grid.target(area, e).is_none()
+    let own = Area { exclude: .Some(e), layers: 1, ..area }
+    let _ = first.sample(grid, own)
+    assert first.visible().is_empty() && grid.target(own, e).is_none()
+}
+
+test "the same observer and entity changing spaces produce exit and fresh entry" {
+    let .Some(grid) = Grid.new(10) else { assert false; return }
+    let o = Observer.new()
+    let area = Area { center: Position {}, radius: 0, margin: 5 }
+    let e = test_entity(1)
+    assert grid.insert(e, test_state(0, 0))
+    let _ = o.sample(grid, area)
+    let next = Space { zone: 3, instance: 1 }
+    assert grid.update(e, State { space: next, position: Position {} }).is_some()
+    assert grid.target(area, e).is_none()
+    let _ = o.sample(grid, Area { space: next, ..area })
+    assert o.exited().len() == 1 && o.entered().len() == 1 && o.crossed().is_empty()
+    assert o.exited()[0] == e && o.entered()[0] == e
+    assert grid.update(e, test_state(1, 0)).is_some()
+    let _ = o.sample(grid, area)
+    assert o.visible().is_empty() && o.exited().len() == 1 && o.entered().is_empty()
+}
+
+test "an index reused between samples never inherits visibility" {
+    let .Some(grid) = Grid.new(2) else { assert false; return }
+    let o = Observer.new()
+    let area = Area { center: Position {}, radius: 2, margin: 5 }
+    let e = test_entity(7)
+    let .Some(next) = Entity.from_parts(7, 2) else { assert false; return }
+    assert grid.insert(e, test_state(2, 0))
+    let _ = o.sample(grid, area)
+    assert grid.remove(e).is_some()
+    assert grid.insert(next, test_state(3, 0))
+    let _ = o.sample(grid, area)
+    assert o.exited().len() == 1 && o.exited()[0] == e && o.visible().is_empty()
+    assert grid.update(next, test_state(0, 0)).is_some()
+    let _ = o.sample(grid, area)
+    assert o.entered().len() == 1 && o.entered()[0] == next
+}
+
+test "extreme queries choose bounded work and keep exact membership" {
+    let .Some(grid) = Grid.new(1) else { assert false; return }
+    let o = Observer.new()
+    let e = test_entity(1)
+    let opposite = test_entity(2)
+    assert grid.insert(e, test_state(std.i32.MAX, std.i32.MAX))
+    assert grid.insert(opposite, test_state(std.i32.MIN, std.i32.MIN))
+    let area = Area { center: Position { x: std.i32.MAX, y: std.i32.MAX }, radius: 0 }
+    let narrow = o.sample(grid, area)
+    assert narrow.probes == 1 && narrow.candidates == 1 && !narrow.full_scan
+    assert o.visible().len() == 1 && o.find(e).is_some()
+    let broad = o.sample(grid, Area { radius: std.u32.MAX, margin: 9, ..area })
+    assert broad.full_scan && broad.candidates == 2 && broad.probes == 0
+    assert o.visible().len() == 1 && o.find(opposite).is_none()
+    let _ = o.sample(grid, Area { center: Position {}, radius: std.u32.MAX })
+    assert o.visible().len() == 2 && o.visible()[0].entity == e
+}
+
+test "query results and events ignore the order of insertions and linked lists" {
+    let .Some(grid) = Grid.new(16) else { assert false; return }
+    let o = Observer.new()
+    let area = Area { center: Position { x: 4, y: 4 }, radius: 3 }
+    for i in 0..50u32 { assert grid.insert(test_entity((i * 13) % 50 + 1), test_state(4, 4)) }
+    let search = o.sample(grid, area)
+    assert search.probes == 1 && search.candidates == 50 && o.entered().len() == 50
+    for i in 0..50u64 {
+        let e = test_entity(i.to_u32() + 1)
+        assert o.entered()[i] == e && o.visible()[i].entity == e && o.find(e).is_some()
+    }
+    let _ = o.sample(grid, Area { center: Position { x: -1 }, ..area })
+    for i in 0..50u64 { assert o.exited()[i] == test_entity(i.to_u32() + 1) }
+}
