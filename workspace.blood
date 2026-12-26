@@ -1,0 +1,4 @@
+/// bworld: large multiplayer worlds for games, in Blood.
+Workspace {
+    members: ["pkg/*"]
+}

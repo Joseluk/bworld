@@ -1,0 +1,18 @@
+name: Bug report
+description: Something bworld does wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the smallest program that shows it, and what you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: The bworld commit, `blood --version`, and your operating system.
+    validations:
+      required: true

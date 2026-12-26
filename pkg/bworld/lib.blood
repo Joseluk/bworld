@@ -1,0 +1,7 @@
+/// Large multiplayer worlds: who needs to know what, and when.
+namespace bworld
+
+/// The version of this package.
+pub const VERSION: str = "0.0.0"
+
+test "nothing is released yet" { assert VERSION == "0.0.0" }

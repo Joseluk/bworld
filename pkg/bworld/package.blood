@@ -1,0 +1,7 @@
+/// `bworld`: large multiplayer worlds for games. It has just been started.
+Package {
+    name: "bworld"
+    version: "0.0.0"
+    src: "."
+    caps: []
+}

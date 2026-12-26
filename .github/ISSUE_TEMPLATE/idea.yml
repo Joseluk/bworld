@@ -1,0 +1,11 @@
+name: Idea for the plan
+description: Something that bworld should do, or do in another way
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What does your game need?
+      description: The problem first, and then how you would solve it, if you know.
+    validations:
+      required: true
